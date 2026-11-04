@@ -8,7 +8,14 @@ export default defineConfig({
           name: 'unit',
           include: ['src/**/*.unit.test.ts', 'test/unit/**/*.test.ts'],
           environment: 'node',
-          env: { NODE_ENV: 'test', LOG_LEVEL: 'silent' },
+          env: {
+            NODE_ENV: 'test',
+            LOG_LEVEL: 'silent',
+            // Unit tests never connect to a database, but importing config must
+            // still succeed in CI, where there is no .env file.
+            DATABASE_URL: 'postgresql://postgres:postgres@localhost:5432/seven_unit',
+            DIRECT_URL: 'postgresql://postgres:postgres@localhost:5432/seven_unit',
+          },
           // Projects with different worker counts need distinct group orders.
           sequence: { groupOrder: 1 },
         },

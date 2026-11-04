@@ -1,0 +1,74 @@
+import type {
+  ActorRole,
+  SignedUpload,
+  SupabaseAdminProvider,
+  SupabaseUser,
+} from './supabase-admin.provider.js';
+
+export interface FakeSupabaseUserInput {
+  readonly id: string;
+  readonly email?: string | null;
+  readonly emailConfirmedAt?: string | null;
+}
+
+/**
+ * In-memory Supabase admin. Tests control verification state and assert the role
+ * that was written to `app_metadata`.
+ */
+export class FakeSupabaseAdmin implements SupabaseAdminProvider {
+  private readonly users = new Map<string, SupabaseUser>();
+
+  constructor(users: readonly FakeSupabaseUserInput[] = []) {
+    for (const user of users) {
+      this.addUser(user);
+    }
+  }
+
+  addUser(input: FakeSupabaseUserInput): SupabaseUser {
+    const user: SupabaseUser = {
+      id: input.id,
+      email: input.email ?? null,
+      emailConfirmedAt: input.emailConfirmedAt ?? null,
+      appMetadata: {},
+    };
+    this.users.set(user.id, user);
+    return user;
+  }
+
+  getUser(authUserId: string): Promise<SupabaseUser | null> {
+    return Promise.resolve(this.users.get(authUserId) ?? null);
+  }
+
+  setRole(authUserId: string, role: ActorRole): Promise<void> {
+    const user = this.users.get(authUserId);
+    if (user === undefined) {
+      return Promise.reject(new Error(`FakeSupabaseAdmin: unknown user ${authUserId}`));
+    }
+    this.users.set(authUserId, { ...user, appMetadata: { ...user.appMetadata, role } });
+    return Promise.resolve();
+  }
+
+  createSignedUploadUrl(bucket: string, path: string): Promise<SignedUpload> {
+    return Promise.resolve({
+      path,
+      signedUrl: `https://supabase.test/storage/v1/object/upload/sign/${bucket}/${path}`,
+      token: `token-${path}`,
+    });
+  }
+
+  /** Test helper: marks (or unmarks) the email as verified. */
+  setEmailVerified(authUserId: string, verified: boolean): void {
+    const user = this.users.get(authUserId);
+    if (user === undefined) {
+      throw new Error(`FakeSupabaseAdmin: unknown user ${authUserId}`);
+    }
+    this.users.set(authUserId, {
+      ...user,
+      emailConfirmedAt: verified ? new Date().toISOString() : null,
+    });
+  }
+
+  roleOf(authUserId: string): unknown {
+    return this.users.get(authUserId)?.appMetadata.role;
+  }
+}

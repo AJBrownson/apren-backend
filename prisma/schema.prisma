@@ -1,0 +1,714 @@
+// 7even backend data model (PostgreSQL on Supabase)
+//
+// Conventions
+// - Money is BigInt kobo, column names end in Kobo.
+// - Stay dates are @db.Date (calendar dates in Africa/Lagos). Instants are timestamptz (UTC).
+// - authUserId columns point at auth.users(id) in Supabase. No Prisma FK to the auth schema.
+// - No @@map: tables keep PascalCase model names, so raw SQL uses quoted names ("RoomInventory").
+// - If the installed Prisma is v7 or newer, move datasource url/directUrl into prisma.config.ts.
+//
+// Raw SQL to add in the first migration (see the bottom of this file).
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+// Prisma 7: the connection URL lives in prisma.config.ts (CLI) and in the
+// driver adapter in src/lib/prisma.ts (runtime). The data model is unchanged.
+datasource db {
+  provider = "postgresql"
+}
+
+// ---------- Enums ----------
+
+enum Locale {
+  en
+  pcm
+}
+
+enum Vertical {
+  STAY
+  DINING
+  EXPERIENCE
+}
+
+enum PartnerStatus {
+  PENDING_REVIEW
+  VERIFIED
+  REJECTED
+  SUSPENDED
+}
+
+enum StaffRole {
+  OWNER
+  MANAGER
+  FRONT_DESK
+}
+
+enum AdminRole {
+  SUPER
+  REVIEWER
+  FINANCE
+  SUPPORT
+}
+
+enum ListingStatus {
+  DRAFT
+  PENDING_REVIEW
+  APPROVED
+  REJECTED
+  SUSPENDED
+  ARCHIVED
+}
+
+enum BookingMode {
+  INSTANT
+  REQUEST
+}
+
+enum AvailabilitySource {
+  MANUAL
+  PARTNER_APP
+}
+
+enum BookingSource {
+  ONLINE
+  PARTNER_MANUAL
+}
+
+enum BookingStatus {
+  PENDING_PAYMENT
+  AWAITING_PARTNER
+  CONFIRMED
+  COMPLETED
+  CANCELLED_BY_GUEST
+  CANCELLED_BY_PARTNER
+  DECLINED
+  EXPIRED
+  NO_SHOW
+}
+
+enum PaymentStatus {
+  INITIATED
+  SUCCESS
+  FAILED
+  ABANDONED
+  PARTIALLY_REFUNDED
+  REFUNDED
+}
+
+enum RefundStatus {
+  PENDING
+  PROCESSED
+  FAILED
+}
+
+enum RefundReason {
+  GUEST_CANCEL
+  PARTNER_DECLINE
+  PARTNER_TIMEOUT
+  PARTNER_CANCEL
+  LATE_PAYMENT
+  ADMIN
+}
+
+enum LedgerAccount {
+  PAYSTACK_CLEARING
+  PARTNER_PAYABLE
+  PLATFORM_REVENUE
+  PAYSTACK_FEE_EXPENSE
+}
+
+enum EntryDirection {
+  DEBIT
+  CREDIT
+}
+
+enum PointsReason {
+  SIGNUP_BONUS
+  POINTS_APPLIED
+  POINTS_RELEASED
+  EARN_COMPLETED
+  DEPOSIT_HELD
+  DEPOSIT_RETURNED
+  ADMIN_ADJUSTMENT
+}
+
+enum ActorType {
+  GUEST
+  PARTNER_STAFF
+  ADMIN
+  SYSTEM
+}
+
+// ---------- Actors ----------
+
+model Guest {
+  id              String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  authUserId      String    @unique @db.Uuid
+  email           String    @unique
+  fullName        String
+  phone           String?
+  preferredLocale Locale    @default(en)
+  emailVerifiedAt DateTime? @db.Timestamptz(6)
+  pointsBalance   Int       @default(0) // cache of sum(PointsLedger.delta), CHECK >= 0
+  createdAt       DateTime  @default(now()) @db.Timestamptz(6)
+  updatedAt       DateTime  @updatedAt @db.Timestamptz(6)
+  deletedAt       DateTime? @db.Timestamptz(6)
+
+  bookings     Booking[]
+  pointsLedger PointsLedger[]
+  reviews      Review[]
+}
+
+model Partner {
+  id                     String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  businessName           String
+  contactEmail           String
+  contactPhone           String?
+  status                 PartnerStatus @default(PENDING_REVIEW)
+  rejectionReason        String?
+  verifiedAt             DateTime?     @db.Timestamptz(6)
+  verifiedByAdminId      String?       @db.Uuid
+  // Store only what is needed. Never store the full account number.
+  bankCode               String?
+  bankAccountLast4       String?
+  bankAccountName        String?
+  paystackSubaccountCode String?       @unique
+  createdAt              DateTime      @default(now()) @db.Timestamptz(6)
+  updatedAt              DateTime      @updatedAt @db.Timestamptz(6)
+
+  staff         PartnerStaff[]
+  listings      Listing[]
+  ledgerEntries LedgerEntry[]
+}
+
+// Every partner-side login, including the owner, is a PartnerStaff row.
+model PartnerStaff {
+  id         String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  partnerId  String    @db.Uuid
+  authUserId String    @unique @db.Uuid
+  email      String
+  fullName   String
+  role       StaffRole
+  isActive   Boolean   @default(true)
+  createdAt  DateTime  @default(now()) @db.Timestamptz(6)
+
+  partner Partner @relation(fields: [partnerId], references: [id])
+
+  @@index([partnerId])
+}
+
+model Admin {
+  id         String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  authUserId String    @unique @db.Uuid
+  email      String    @unique
+  fullName   String
+  role       AdminRole
+  isActive   Boolean   @default(true)
+  createdAt  DateTime  @default(now()) @db.Timestamptz(6)
+}
+
+// ---------- Locations ----------
+
+model Location {
+  id    String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  state String
+  city  String
+
+  @@unique([state, city])
+}
+
+// ---------- Listings ----------
+
+model Listing {
+  id                 String             @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  partnerId          String             @db.Uuid
+  vertical           Vertical
+  slug               String             @unique
+  status             ListingStatus      @default(DRAFT)
+  bookingMode        BookingMode        @default(REQUEST)
+  availabilitySource AvailabilitySource @default(MANUAL)
+  state              String
+  city               String
+  area               String?
+  addressLine        String
+  latitude           Decimal?           @db.Decimal(9, 6)
+  longitude          Decimal?           @db.Decimal(9, 6)
+  amenities          String[]
+  acceptsPoints      Boolean            @default(false)
+  maxPointsPercent   Int                @default(20)
+  coverImageUrl      String?
+  ratingAvg          Decimal            @default(0) @db.Decimal(3, 2)
+  ratingCount        Int                @default(0)
+  reviewedByAdminId  String?            @db.Uuid
+  reviewedAt         DateTime?          @db.Timestamptz(6)
+  rejectionReason    String?
+  createdAt          DateTime           @default(now()) @db.Timestamptz(6)
+  updatedAt          DateTime           @updatedAt @db.Timestamptz(6)
+  deletedAt          DateTime?          @db.Timestamptz(6)
+
+  partner            Partner              @relation(fields: [partnerId], references: [id])
+  translations       ListingTranslation[]
+  images             ListingImage[]
+  stayDetails        StayDetails?
+  diningDetails      DiningDetails?
+  experienceDetails  ExperienceDetails?
+  roomTypes          RoomType[]
+  diningSlots        DiningSlot[]
+  experienceSessions ExperienceSession[]
+  bookings           Booking[]
+  reviews            Review[]
+
+  @@index([status, vertical, state, city])
+  @@index([partnerId])
+}
+
+model ListingTranslation {
+  id                  String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  listingId           String    @db.Uuid
+  locale              Locale
+  name                String
+  description         String
+  isMachineTranslated Boolean   @default(false)
+  reviewedAt          DateTime? @db.Timestamptz(6)
+  // Generated column created in raw SQL (see bottom). Never written by Prisma.
+  searchVector        Unsupported("tsvector")?
+
+  listing Listing @relation(fields: [listingId], references: [id], onDelete: Cascade)
+
+  @@unique([listingId, locale])
+}
+
+model ListingImage {
+  id        String  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  listingId String  @db.Uuid
+  url       String
+  altText   String?
+  sortOrder Int     @default(0)
+
+  listing Listing @relation(fields: [listingId], references: [id], onDelete: Cascade)
+
+  @@index([listingId, sortOrder])
+}
+
+model StayDetails {
+  listingId    String @id @db.Uuid
+  propertyType String
+  checkInTime  String // "14:00"
+  checkOutTime String // "11:00"
+  starRating   Int?
+
+  listing Listing @relation(fields: [listingId], references: [id], onDelete: Cascade)
+}
+
+model DiningDetails {
+  listingId             String   @id @db.Uuid
+  cuisine               String[]
+  priceRange            Int? // 1 to 4
+  maxPartySize          Int      @default(8)
+  reservationPointsCost Int      @default(0)
+
+  listing Listing @relation(fields: [listingId], references: [id], onDelete: Cascade)
+}
+
+model ExperienceDetails {
+  listingId    String  @id @db.Uuid
+  category     String
+  durationMins Int
+  meetingPoint String?
+  minAge       Int?
+
+  listing Listing @relation(fields: [listingId], references: [id], onDelete: Cascade)
+}
+
+// ---------- Inventory ----------
+
+model RoomType {
+  id            String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  listingId     String   @db.Uuid
+  maxGuests     Int
+  totalUnits    Int
+  basePriceKobo BigInt
+  isActive      Boolean  @default(true)
+  createdAt     DateTime @default(now()) @db.Timestamptz(6)
+
+  listing      Listing               @relation(fields: [listingId], references: [id])
+  translations RoomTypeTranslation[]
+  inventory    RoomInventory[]
+  bookingItems BookingItem[]
+
+  @@index([listingId])
+}
+
+model RoomTypeTranslation {
+  id          String  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  roomTypeId  String  @db.Uuid
+  locale      Locale
+  name        String
+  description String?
+
+  roomType RoomType @relation(fields: [roomTypeId], references: [id], onDelete: Cascade)
+
+  @@unique([roomTypeId, locale])
+}
+
+// One row per room type per date. bookedUnits includes unpaid holds.
+model RoomInventory {
+  id          String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  roomTypeId  String   @db.Uuid
+  date        DateTime @db.Date
+  totalUnits  Int
+  bookedUnits Int      @default(0)
+  priceKobo   BigInt
+  closed      Boolean  @default(false)
+
+  roomType     RoomType       @relation(fields: [roomTypeId], references: [id])
+  bookingNights BookingNight[]
+
+  @@unique([roomTypeId, date])
+  @@index([date])
+}
+
+model DiningSlot {
+  id           String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  listingId    String   @db.Uuid
+  startsAt     DateTime @db.Timestamptz(6)
+  durationMins Int      @default(90)
+  capacity     Int
+  bookedCovers Int      @default(0)
+  closed       Boolean  @default(false)
+
+  listing      Listing       @relation(fields: [listingId], references: [id])
+  bookingItems BookingItem[]
+
+  @@unique([listingId, startsAt])
+}
+
+model ExperienceSession {
+  id          String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  listingId   String   @db.Uuid
+  startsAt    DateTime @db.Timestamptz(6)
+  endsAt      DateTime @db.Timestamptz(6)
+  capacity    Int
+  bookedSeats Int      @default(0)
+  priceKobo   BigInt
+  closed      Boolean  @default(false)
+
+  listing      Listing       @relation(fields: [listingId], references: [id])
+  bookingItems BookingItem[]
+
+  @@unique([listingId, startsAt])
+}
+
+// ---------- Bookings ----------
+
+model Booking {
+  id             String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  reference      String        @unique // short human code, e.g. 7EV-K4P9QX
+  guestId        String?       @db.Uuid // null for PARTNER_MANUAL bookings
+  listingId      String        @db.Uuid
+  vertical       Vertical
+  source         BookingSource @default(ONLINE)
+  status         BookingStatus
+  mode           BookingMode // snapshot of listing mode at booking time
+  idempotencyKey String?
+  currency       String        @default("NGN")
+
+  // Stay
+  checkInDate  DateTime? @db.Date
+  checkOutDate DateTime? @db.Date
+  nightsCount  Int?
+  roomsCount   Int?
+  // Dining and experience
+  startsAt     DateTime? @db.Timestamptz(6)
+  partySize    Int?
+  guestsCount  Int       @default(1)
+  guestNote    String?
+  walkInName   String?
+  walkInPhone  String?
+
+  // Money snapshot (all rates frozen at creation)
+  subtotalKobo    BigInt
+  pointsApplied   Int     @default(0)
+  pointValueKobo  BigInt  @default(100)
+  pointsValueKobo BigInt  @default(0)
+  cashAmountKobo  BigInt
+  commissionBps   Int
+  commissionKobo  BigInt
+  partnerNetKobo  BigInt
+  paystackFeeKobo BigInt?
+  depositPoints   Int     @default(0)
+  earnedPoints    Int?
+
+  // Lifecycle
+  holdExpiresAt           DateTime?  @db.Timestamptz(6)
+  partnerResponseDeadline DateTime?  @db.Timestamptz(6)
+  confirmedAt             DateTime?  @db.Timestamptz(6)
+  completedAt             DateTime?  @db.Timestamptz(6)
+  cancelledAt             DateTime?  @db.Timestamptz(6)
+  cancelledBy             ActorType?
+  cancelReason            String?
+  declinedReason          String?
+  createdAt               DateTime   @default(now()) @db.Timestamptz(6)
+  updatedAt               DateTime   @updatedAt @db.Timestamptz(6)
+
+  guest         Guest?         @relation(fields: [guestId], references: [id])
+  listing       Listing        @relation(fields: [listingId], references: [id])
+  items         BookingItem[]
+  nightRows     BookingNight[]
+  payments      Payment[]
+  refunds       Refund[]
+  pointsLedger  PointsLedger[]
+  ledgerEntries LedgerEntry[]
+  review        Review?
+
+  @@unique([guestId, idempotencyKey])
+  @@index([guestId, createdAt])
+  @@index([listingId, status])
+  @@index([status, holdExpiresAt])
+  @@index([status, partnerResponseDeadline])
+}
+
+model BookingItem {
+  id                  String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  bookingId           String   @db.Uuid
+  roomTypeId          String?  @db.Uuid
+  diningSlotId        String?  @db.Uuid
+  experienceSessionId String?  @db.Uuid
+  quantity            Int
+  unitPriceKobo       BigInt
+  totalKobo           BigInt
+  label               String? // snapshot of the name shown to the guest
+
+  booking           Booking            @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  roomType          RoomType?          @relation(fields: [roomTypeId], references: [id])
+  diningSlot        DiningSlot?        @relation(fields: [diningSlotId], references: [id])
+  experienceSession ExperienceSession? @relation(fields: [experienceSessionId], references: [id])
+
+  @@index([bookingId])
+}
+
+// One row per night reserved, so release can decrement the exact inventory rows.
+model BookingNight {
+  id              String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  bookingId       String   @db.Uuid
+  roomInventoryId String   @db.Uuid
+  date            DateTime @db.Date
+  quantity        Int
+  priceKobo       BigInt
+
+  booking       Booking       @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  roomInventory RoomInventory @relation(fields: [roomInventoryId], references: [id])
+
+  @@unique([bookingId, roomInventoryId])
+  @@index([bookingId])
+}
+
+// ---------- Payments and money ----------
+
+model Payment {
+  id                    String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  bookingId             String        @db.Uuid
+  provider              String        @default("paystack")
+  reference             String        @unique
+  status                PaymentStatus @default(INITIATED)
+  amountKobo            BigInt
+  currency              String        @default("NGN")
+  feeKobo               BigInt?
+  channel               String?
+  authorizationUrl      String?
+  accessCode            String?
+  providerTransactionId String?
+  paidAt                DateTime?     @db.Timestamptz(6)
+  failureReason         String?
+  createdAt             DateTime      @default(now()) @db.Timestamptz(6)
+  updatedAt             DateTime      @updatedAt @db.Timestamptz(6)
+
+  booking Booking  @relation(fields: [bookingId], references: [id])
+  refunds Refund[]
+
+  @@index([bookingId])
+  @@index([status, createdAt])
+}
+
+// Raw webhook log. Insert first (unique event key), process after.
+model PaymentEvent {
+  id              String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  provider        String    @default("paystack")
+  eventKey        String
+  eventType       String
+  payload         Json
+  signatureValid  Boolean
+  receivedAt      DateTime  @default(now()) @db.Timestamptz(6)
+  processedAt     DateTime? @db.Timestamptz(6)
+  processingError String?
+  attempts        Int       @default(0)
+
+  @@unique([provider, eventKey])
+  @@index([processedAt])
+}
+
+model Refund {
+  id                     String       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  bookingId              String       @db.Uuid
+  paymentId              String       @db.Uuid
+  amountKobo             BigInt
+  commissionReversedKobo BigInt
+  reason                 RefundReason
+  status                 RefundStatus @default(PENDING)
+  providerRefundId       String?
+  requestedBy            ActorType
+  createdAt              DateTime     @default(now()) @db.Timestamptz(6)
+  processedAt            DateTime?    @db.Timestamptz(6)
+
+  booking Booking @relation(fields: [bookingId], references: [id])
+  payment Payment @relation(fields: [paymentId], references: [id])
+
+  @@index([bookingId])
+}
+
+// Double entry. For each txId, sum(DEBIT) must equal sum(CREDIT).
+model LedgerEntry {
+  id         String         @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  txId       String         @db.Uuid
+  bookingId  String?        @db.Uuid
+  partnerId  String?        @db.Uuid
+  account    LedgerAccount
+  direction  EntryDirection
+  amountKobo BigInt
+  memo       String?
+  createdAt  DateTime       @default(now()) @db.Timestamptz(6)
+
+  booking Booking? @relation(fields: [bookingId], references: [id])
+  partner Partner? @relation(fields: [partnerId], references: [id])
+
+  @@index([txId])
+  @@index([bookingId])
+  @@index([partnerId, account])
+}
+
+// ---------- Points ----------
+
+// Append only. Never update or delete rows. Reverse with a new row.
+model PointsLedger {
+  id               String       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  guestId          String       @db.Uuid
+  delta            Int
+  reason           PointsReason
+  bookingId        String?      @db.Uuid
+  pointValueKobo   BigInt?
+  idempotencyKey   String       @unique
+  note             String?
+  createdByAdminId String?      @db.Uuid
+  createdAt        DateTime     @default(now()) @db.Timestamptz(6)
+
+  guest   Guest    @relation(fields: [guestId], references: [id])
+  booking Booking? @relation(fields: [bookingId], references: [id])
+
+  @@index([guestId, createdAt])
+}
+
+// ---------- Reviews ----------
+
+model Review {
+  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  bookingId String   @unique @db.Uuid
+  guestId   String   @db.Uuid
+  listingId String   @db.Uuid
+  rating    Int // 1 to 5, CHECK in raw SQL
+  body      String?
+  locale    Locale   @default(en)
+  isVisible Boolean  @default(true)
+  createdAt DateTime @default(now()) @db.Timestamptz(6)
+
+  booking Booking @relation(fields: [bookingId], references: [id])
+  guest   Guest   @relation(fields: [guestId], references: [id])
+  listing Listing @relation(fields: [listingId], references: [id])
+
+  @@index([listingId, createdAt])
+}
+
+// ---------- Notifications ----------
+
+model Notification {
+  id                String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  recipientAuthUserId String  @db.Uuid
+  type              String // e.g. booking.confirmed. The frontend renders text from type and payload.
+  payload           Json
+  readAt            DateTime? @db.Timestamptz(6)
+  createdAt         DateTime  @default(now()) @db.Timestamptz(6)
+
+  @@index([recipientAuthUserId, readAt, createdAt])
+}
+
+model PushSubscription {
+  id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  authUserId String   @db.Uuid
+  endpoint   String   @unique
+  p256dh     String
+  auth       String
+  userAgent  String?
+  createdAt  DateTime @default(now()) @db.Timestamptz(6)
+
+  @@index([authUserId])
+}
+
+// ---------- Settings and audit ----------
+
+model AppSetting {
+  key               String   @id
+  value             Json
+  updatedByAdminId  String?  @db.Uuid
+  updatedAt         DateTime @updatedAt @db.Timestamptz(6)
+}
+
+model AuditLog {
+  id         String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  actorType  ActorType
+  actorId    String?   @db.Uuid
+  action     String // e.g. listing.approved, booking.status_changed, points.adjusted
+  entityType String
+  entityId   String?
+  diff       Json?
+  ip         String?
+  requestId  String?
+  createdAt  DateTime  @default(now()) @db.Timestamptz(6)
+
+  @@index([entityType, entityId])
+  @@index([actorType, actorId])
+  @@index([createdAt])
+}
+
+// ---------------------------------------------------------------------------
+// RAW SQL for the first migration (prisma/sql/*.sql, run inside a migration)
+// ---------------------------------------------------------------------------
+//
+// CREATE EXTENSION IF NOT EXISTS pg_trgm;
+//
+// -- Full text search (config 'simple' so English and Pidgin both index)
+// ALTER TABLE "ListingTranslation"
+//   ADD COLUMN "searchVector" tsvector
+//   GENERATED ALWAYS AS (to_tsvector('simple', coalesce("name",'') || ' ' || coalesce("description",''))) STORED;
+// (If Prisma already created the column from Unsupported, drop it first, then add the generated one.)
+// CREATE INDEX "ListingTranslation_search_idx" ON "ListingTranslation" USING GIN ("searchVector");
+// CREATE INDEX "ListingTranslation_name_trgm_idx" ON "ListingTranslation" USING GIN ("name" gin_trgm_ops);
+//
+// -- Safety checks
+// ALTER TABLE "Guest" ADD CONSTRAINT guest_points_nonnegative CHECK ("pointsBalance" >= 0);
+// ALTER TABLE "RoomInventory" ADD CONSTRAINT inv_room_bounds CHECK ("bookedUnits" >= 0 AND "bookedUnits" <= "totalUnits");
+// ALTER TABLE "DiningSlot" ADD CONSTRAINT inv_dining_bounds CHECK ("bookedCovers" >= 0 AND "bookedCovers" <= "capacity");
+// ALTER TABLE "ExperienceSession" ADD CONSTRAINT inv_session_bounds CHECK ("bookedSeats" >= 0 AND "bookedSeats" <= "capacity");
+// ALTER TABLE "Booking" ADD CONSTRAINT booking_money_nonnegative CHECK ("subtotalKobo" >= 0 AND "cashAmountKobo" >= 0 AND "commissionKobo" >= 0 AND "partnerNetKobo" >= 0);
+// ALTER TABLE "Review" ADD CONSTRAINT review_rating_range CHECK ("rating" BETWEEN 1 AND 5);
+// ALTER TABLE "Listing" ADD CONSTRAINT listing_points_percent CHECK ("maxPointsPercent" BETWEEN 0 AND 100);
+//
+// -- Row Level Security on every table, no policies (backend uses a privileged role)
+// DO $$ DECLARE r record; BEGIN
+//   FOR r IN SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename NOT LIKE '\_prisma%' LOOP
+//     EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY', r.tablename);
+//   END LOOP;
+// END $$;
+// (Re-run this block in every later migration that adds a table. A test asserts RLS is on for all tables.
+//  pg-boss creates its own schema; enable RLS there too if it is exposed through the API.)

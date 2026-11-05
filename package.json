@@ -22,7 +22,8 @@
     "db:deploy": "npm run build && node dist/database/migrate.js",
     "db:deploy:prisma": "prisma migrate deploy",
     "db:generate": "prisma generate",
-    "admin:create": "tsx scripts/create-admin.ts"
+    "admin:create": "tsx scripts/create-admin.ts",
+    "db:seed:locations": "tsx scripts/seed-locations.ts"
   },
   "dependencies": {
     "@prisma/adapter-pg": "7.10.1",

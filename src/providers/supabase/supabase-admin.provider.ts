@@ -16,6 +16,17 @@ export interface CreateSupabaseUserInput {
   readonly fullName?: string;
 }
 
+/**
+ * Raised when the email already has a Supabase auth user. Callers turn this into a
+ * 409 so an invitation never silently takes over an existing login.
+ */
+export class SupabaseEmailInUseError extends Error {
+  constructor(email: string) {
+    super(`A Supabase user already exists for ${email}`);
+    this.name = 'SupabaseEmailInUseError';
+  }
+}
+
 export interface SignedUpload {
   readonly path: string;
   readonly signedUrl: string;

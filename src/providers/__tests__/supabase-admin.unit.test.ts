@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { SupabaseEmailInUseError } from '../supabase/supabase-admin.provider.js';
 import { SupabaseAdminClient } from '../supabase/supabase-admin.real.js';
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -144,11 +145,22 @@ describe('SupabaseAdminClient.createUser', () => {
   it('fails loudly when Supabase rejects the create', async () => {
     vi.stubGlobal(
       'fetch',
-      vi.fn<typeof fetch>().mockResolvedValue(jsonResponse({ message: 'exists' }, 422)),
+      vi.fn<typeof fetch>().mockResolvedValue(jsonResponse({ message: 'boom' }, 500)),
     );
 
     await expect(
       client().createUser({ email: 'owner@example.com' }),
-    ).rejects.toThrow(/createUser failed with status 422/);
+    ).rejects.toThrow(/createUser failed with status 500/);
+  });
+
+  it('reports an email that already has a Supabase user', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn<typeof fetch>().mockResolvedValue(jsonResponse({ message: 'exists' }, 422)),
+    );
+
+    await expect(client().createUser({ email: 'owner@example.com' })).rejects.toBeInstanceOf(
+      SupabaseEmailInUseError,
+    );
   });
 });

@@ -6,6 +6,7 @@ import type {
   SupabaseAdminProvider,
   SupabaseUser,
 } from './supabase-admin.provider.js';
+import { SupabaseEmailInUseError } from './supabase-admin.provider.js';
 
 export interface FakeSupabaseUserInput {
   readonly id: string;
@@ -54,7 +55,7 @@ export class FakeSupabaseAdmin implements SupabaseAdminProvider {
     const email = input.email.toLowerCase();
     const exists = [...this.users.values()].some((user) => user.email === email);
     if (exists) {
-      return Promise.reject(new Error(`FakeSupabaseAdmin: email ${email} already exists`));
+      return Promise.reject(new SupabaseEmailInUseError(email));
     }
     return Promise.resolve(
       this.addUser({ id: randomUUID(), email, emailConfirmedAt: new Date().toISOString() }),

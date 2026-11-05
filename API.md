@@ -37,6 +37,16 @@ Base path: `/v1`. JSON in and out. This is the contract the frontend and the par
 | POST `/v1/search/ai` | Body `{ query, lang? }`. Returns `{ interpretedFilters, results, nextCursor }`. Rate limited |
 | GET `/v1/listings/:id/reviews` | Public reviews |
 
+### Locations details
+
+`GET /v1/locations` needs no token and returns the states with their cities, both alphabetical:
+
+```json
+{ "data": [ { "state": "Lagos", "cities": ["Badagry", "Epe", "Ikeja", "Ikorodu", "Lagos Island", "Lekki"] } ] }
+```
+
+The list comes from the `Location` table. Seed it with `npm run db:seed:locations` (idempotent: it only inserts missing state/city pairs).
+
 ## Auth and profile
 
 | Method and path | Role | Purpose |
@@ -69,7 +79,7 @@ Role and status rules:
 
 - `partner` in this document means any partner-side login. The JWT claim is `partner` (owner) or `partner_staff`; both satisfy a `partner` guard, and `staffRole` distinguishes them.
 - The role is read only from `app_metadata.role`. A role placed in `user_metadata` is ignored.
-- `401 UNAUTHENTICATED`: the token is missing, malformed, expired or not issued by this project. `403 FORBIDDEN`: the token is valid, but the caller has no actor row, is inactive or deleted, or lacks the role. `details.reason` is one of `missing_token`, `invalid_token`, `role_missing`, `actor_not_found`, `inactive`, `deleted`, `wrong_role`, `wrong_admin_role`, `role_mismatch`.
+- `401 UNAUTHENTICATED`: the token is missing, malformed, expired or not issued by this project. `403 FORBIDDEN`: the token is valid, but the caller has no actor row, is inactive or deleted, or lacks the role. `details.reason` is one of `missing_token`, `invalid_token`, `role_missing`, `actor_not_found`, `inactive`, `deleted`, `partner_suspended`, `wrong_role`, `wrong_admin_role`, `wrong_staff_role`, `role_mismatch`.
 
 ## Guest: bookings
 
@@ -102,16 +112,60 @@ Role and status rules:
 
 ## Partner (role `partner`, scoped to own business)
 
-Role inside the business: OWNER and MANAGER can do everything below. FRONT_DESK can use calendar and bookings only.
+Role inside the business: OWNER and MANAGER can do everything below. FRONT_DESK can read its own profile and the bank list; calendar and bookings routes will be opened to it as they land.
 
 ### Onboarding and staff
 
-| Method and path | Purpose |
-|---|---|
-| POST `/v1/partners/register` | Create business and owner login (PENDING_REVIEW) |
-| GET `/v1/partner/profile`, PATCH `/v1/partner/profile` | Business details |
-| POST `/v1/partner/bank-details` | Bank code and account number. Backend resolves the account name, stores only last 4 and name, admin approval creates the subaccount |
-| GET `/v1/partner/staff`, POST `/v1/partner/staff`, PATCH `/v1/partner/staff/:id`, DELETE `/v1/partner/staff/:id` | Staff management (OWNER only) |
+| Method and path | Role inside business | Purpose |
+|---|---|---|
+| POST `/v1/partners/register` | any signed-in non-admin | Create the business and the owner login (PENDING_REVIEW) |
+| GET `/v1/partner/profile` | any | Business details for the caller |
+| PATCH `/v1/partner/profile` | OWNER, MANAGER | Business details; a change while REJECTED resubmits |
+| POST `/v1/partner/bank-details` | OWNER, MANAGER | Resolve the account and create the settlement subaccount. Stores only bank code, last 4 digits and account name |
+| GET `/v1/partner/banks` | any | Banks Paystack can settle to, for the account picker |
+| GET `/v1/partner/staff`, POST `/v1/partner/staff`, PATCH `/v1/partner/staff/:id`, DELETE `/v1/partner/staff/:id` | OWNER | Staff management; DELETE soft deletes |
+
+### Partner details
+
+`POST /v1/partners/register` body (`.strict()`):
+
+```json
+{ "businessName": "Ada Stays", "fullName": "Ada Obi", "contactEmail": "bookings@adastays.example", "contactPhone": "+2348012345678" }
+```
+
+Email comes from the Supabase user, never from the body; `contactEmail` is the public business email and defaults to the login email. `201` creates the business and an OWNER `PartnerStaff` row, and writes the `partner` claim. Calling it again with the same token returns the same profile with `200`, so the client can retry safely. An existing guest may register: the `Guest` row is kept but the `guest` endpoints stop working because a login has one role. An admin token is rejected with `details.reason = "role_mismatch"`.
+
+The access token was issued before the claim was written, so the client must refresh the Supabase session (or sign in again) before calling `/v1/partner/*`. Invited staff have the same requirement after their first sign-in.
+
+`GET /v1/partner/profile` returns the caller's business and staff row:
+
+```json
+{ "data": { "role": "partner", "partner": { "id": "…", "businessName": "Ada Stays", "contactEmail": "bookings@adastays.example", "contactPhone": "+2348012345678", "status": "PENDING_REVIEW", "bankCode": "058", "bankAccountLast4": "6789", "bankAccountName": "ADA OBI", "subaccountCode": "ACCT_…", "verifiedAt": null, "rejectionReason": null, "createdAt": "2026-11-05T09:00:00.000Z" }, "staff": { "id": "…", "email": "owner@adastays.example", "fullName": "Ada Obi", "role": "OWNER" } } }
+```
+
+`PATCH /v1/partner/profile` body: `businessName?`, `contactEmail?`, `contactPhone?` (E.164; `null` clears it). At least one field. When the business is `REJECTED`, any accepted change returns it to `PENDING_REVIEW`, clears `rejectionReason` and records `partner.resubmitted`.
+
+`POST /v1/partner/bank-details` body: `{ "bankCode": "058", "accountNumber": "0123456789" }`. The bank code is 3-6 digits (mobile-money banks use six) and the account number must be a 10-digit NUBAN. The backend resolves the account name through Paystack and returns:
+
+```json
+{ "data": { "bankCode": "058", "bankAccountLast4": "6789", "bankAccountName": "ADA OBI", "subaccountCode": "ACCT_…" } }
+```
+
+- The full account number is sent to Paystack and then discarded. The `Partner` row, the audit diff and the logs contain only `bankCode`, `bankAccountLast4` and `bankAccountName`.
+- The settlement subaccount is created on the first save (Paystack needs the full number in hand); later saves while the partner is `PENDING_REVIEW` or `REJECTED` re-point the same subaccount. Approval therefore creates nothing and only checks that a subaccount exists. See ARCHITECTURE.md 6.3 for why.
+- Once the partner is `VERIFIED` with a subaccount, `POST` returns `409 CONFLICT` with `details.reason = "bank_details_locked"`; a bank change is a support action.
+- Resolution failure is `400 VALIDATION_ERROR` with `details.reason = "account_resolution_failed"`.
+- Saving while `REJECTED` resubmits (same rule as the profile).
+
+`GET /v1/partner/banks` returns `{ "data": [ { "name": "Guaranty Trust Bank", "code": "058" } ] }` from Paystack.
+
+`GET /v1/partner/staff` returns `{ "data": [ { "id": "…", "email": "desk@adastays.example", "fullName": "Desk Staff", "role": "FRONT_DESK", "isActive": true, "createdAt": "…" } ] }`.
+
+`POST /v1/partner/staff` body: `{ "email": "desk@adastays.example", "fullName": "Desk Staff", "role": "FRONT_DESK" }`. It creates the Supabase user (email confirmed, no password; the invitee signs in by magic link), the `PartnerStaff` row and the `partner_staff` claim. Emails are lowercased. A duplicate email in the business or an email that already has a Supabase login is `409 CONFLICT` with `details.reason = "email_in_use"` and writes nothing.
+
+`PATCH /v1/partner/staff/:id` body: `fullName?`, `role?`, `isActive?`. `DELETE` soft deletes (`isActive = false`); the person's next request is `403 FORBIDDEN` with `details.reason = "inactive"`. The last active OWNER cannot be demoted or deactivated: `409 CONFLICT` with `details.reason = "last_owner"`. Another business's staff id is `404 NOT_FOUND` (`staff_not_found`). A manager or front-desk caller gets `403 FORBIDDEN` with `details.reason = "wrong_staff_role"`.
+
+Staff of a suspended business are blocked on every request with `403 FORBIDDEN` and `details.reason = "partner_suspended"`.
 
 ### Listings
 
@@ -154,7 +208,8 @@ Role inside the business: OWNER and MANAGER can do everything below. FRONT_DESK 
 | Method and path | Purpose |
 |---|---|
 | GET `/v1/admin/partners?status=` | Review queue |
-| POST `/v1/admin/partners/:id/approve` | Verify partner, create Paystack subaccount |
+| GET `/v1/admin/partners/:id` | Partner detail with its staff |
+| POST `/v1/admin/partners/:id/approve` | Verify partner. Requires a bank subaccount saved through `/v1/partner/bank-details` |
 | POST `/v1/admin/partners/:id/reject`, `/suspend` | With reason |
 | GET `/v1/admin/listings?status=` | Review queue |
 | GET `/v1/admin/listings/:id` | Includes English and Pidgin text side by side |
@@ -172,7 +227,10 @@ Role inside the business: OWNER and MANAGER can do everything below. FRONT_DESK 
 ### Admin details
 
 - Settings: `GET` returns `{ "data": { "key": "commissionBps", "value": 1500 } }`, and an unknown key is `404 NOT_FOUND`. `PUT` takes `{ "value": ... }`, validates it against the key's schema (`400 VALIDATION_ERROR` when invalid) and is restricted to admin role `SUPER`. Every write records `settings.updated` with the actor, before and after.
-- Every admin mutation writes an `AuditLog` row (`actorType`, `actorId`, `action`, `entityType`, `entityId`, `diff`, `requestId`, `ip`). Action names follow `entity.verb`, for example `settings.updated`, `admin.created`, `listing.approved`.
+- Partners: `GET /v1/admin/partners` filters with `status` and pages with `limit`/`cursor`; `GET /v1/admin/partners/:id` adds `staff`. `approve` returns `409 SUBACCOUNT_MISSING` when the partner has no saved subaccount, and `409 CONFLICT` (`invalid_status`) unless the partner is `PENDING_REVIEW` or `SUSPENDED`. `reject` takes `{ "reason": "..." }` and only moves `PENDING_REVIEW` to `REJECTED`; `suspend` takes a reason and only moves `VERIFIED` to `SUSPENDED`. Both store the reason in `rejectionReason`. The three actions record `partner.approved`, `partner.rejected` and `partner.suspended`. A rejected partner resubmits through its own profile or bank-details endpoint; a suspended partner can only be approved again by an admin.
+- Review actions (approve, reject, suspend) and location writes require admin role `SUPER` or `REVIEWER`; every admin may read. `FINANCE` and `SUPPORT` get `403 FORBIDDEN` with `details.reason = "wrong_admin_role"`.
+- Locations: `GET /v1/admin/locations?state=` returns `{ "data": [{ "id": "…", "state": "Lagos", "city": "Ikeja" }] }`. `POST` takes `{ state, city }` and returns `201`; `PATCH /:id` takes `state?`, `city?`; `DELETE /:id` returns `204`. A duplicate pair is `409 CONFLICT` (`duplicate_location`), an unknown id is `404 NOT_FOUND` (`location_not_found`). Writes record `location.created`, `location.updated` and `location.deleted`.
+- Every admin mutation writes an `AuditLog` row (`actorType`, `actorId`, `action`, `entityType`, `entityId`, `diff`, `requestId`, `ip`). Action names follow `entity.verb`, for example `settings.updated`, `admin.created`, `partner.approved`, `listing.approved`.
 
 ## Booking response shape (guest view)
 

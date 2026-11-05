@@ -9,7 +9,7 @@ Goal: money, points and inventory are never wrong. Tests are written with the fe
 | Vitest | Runner, assertions, mocking, coverage (v8) |
 | Supertest | HTTP tests against the Express app (`createApp()` without `listen`) |
 | Real Postgres | All integration tests run against a real database, never a mock of Prisma |
-| Docker Compose | Local Postgres 16 for tests (`docker compose up -d db`) |
+| Supabase Postgres | Test databases come from `TEST_DATABASE_URL` (no Docker in this repo) |
 | Fake providers | In-memory fakes for Paystack, OpenAI, email, push, Supabase admin |
 | @faker-js/faker | Test data in factories |
 
@@ -41,7 +41,7 @@ Scripts: `npm test` (all), `npm run test:unit`, `npm run test:int`, `npm run tes
 
 Every external service is an interface in `src/providers/*`. The container picks the real or fake implementation by env (`NODE_ENV=test` always gets fakes).
 
-- `FakePaystack`: records `initialize` calls (assert `subaccount`, `transaction_charge`, `amount`, `bearer`), generates references, supports `simulateChargeSuccess(reference, { feeKobo })`, `simulateChargeFailed`, `simulateRefundProcessed`. Helper `signedWebhook(payload)` signs with the test secret so the real signature check runs.
+- `FakePaystack`: records `initialize` calls (assert `subaccount`, `transaction_charge`, `amount`, `bearer`), generates references, supports `simulateChargeSuccess(reference, { feeKobo })`, `simulateChargeFailed`, `simulateRefundProcessed`. It also records `subaccountsCreated` and `subaccountUpdates` for partner onboarding, and `setResolvedAccountName` / `setResolveFailure` / `setBanks` script the resolve and bank-list outcomes. Call `reset()` in `beforeEach` when a test asserts on recorded calls, because one fake instance is shared by every test in a file while the database is truncated between tests. Helper `signedWebhook(payload)` signs with the test secret so the real signature check runs.
 - `FakeOpenAI`: returns scripted JSON for search parsing and Pidgin drafts. Test the invalid-output path too (garbage JSON, unknown city, negative price).
 - `FakeEmail`, `FakePush`: collect sent messages in memory.
 - `FakeSupabaseAdmin`: in-memory users, `email_confirmed_at`, app_metadata updates, and `createUser` for the admin script.
@@ -50,7 +50,9 @@ Every external service is an interface in `src/providers/*`. The container picks
 
 ## 5. Factories (`test/factories`)
 
-`guest({ verified, points })`, `partnerStaff({ staffRole, partnerStatus, isActive })`, `admin({ role, isActive })`, `setSettings(partial)` exist from Phase 1. Later phases add `partner(...)`, the listing factories, `inventoryRange(...)` and `booking(...)`.
+`guest({ verified, points })`, `partner({ status, bankCode, paystackSubaccountCode, … })`, `partnerStaff({ staffRole, partnerStatus, isActive, partnerId })`, `addPartnerStaff(partner, { staffRole })`, `admin({ role, isActive })`, `setSettings(partial)` exist. Later phases add the listing factories, `inventoryRange(...)` and `booking(...)`.
+
+`partnerStaff` creates a business plus one login; pass `partnerId` (or use `addPartnerStaff`) for a second owner or a manager on the same business. `partner` creates a business with no login, which is what the admin review tests need.
 
 Factories return the entity plus an `actor` for auth headers. Defaults produce a valid, verified actor so tests only specify what they care about.
 
@@ -113,6 +115,15 @@ Each row must exist before the module is considered done.
 - Only APPROVED listings from VERIFIED partners are public.
 - Approval requires English text; paid listing requires partner subaccount.
 - Every admin mutation writes an AuditLog row.
+
+### Partners and locations
+- Register is idempotent (201 then 200, one Partner and one PartnerStaff row), an admin token is rejected, and a guest that registers keeps its Guest row while the claim flips to `partner`.
+- Ownership: partner A's owner cannot read or mutate partner B's staff; another business's id is 404, not 403.
+- Staff roles: OWNER manages staff; MANAGER edits profile and bank details but not staff; FRONT_DESK only reads its profile. The last active OWNER cannot be demoted or deactivated (`last_owner`).
+- Invites: a duplicate email or an existing Supabase login is `email_in_use` with no partial rows; a successful invite writes the `partner_staff` claim.
+- Bank details: the full account number is absent from the Partner row and from every AuditLog diff; re-saving before approval updates the same subaccount; approval creates no subaccount (exactly one across the whole flow); a verified partner with a subaccount is locked (`bank_details_locked`).
+- Admin review: approve requires a subaccount (`SUBACCOUNT_MISSING`), reject only moves PENDING_REVIEW, suspend only moves VERIFIED, and each writes its audit row. Suspended partners are blocked on their next request (`partner_suspended`).
+- Locations: the seed is idempotent and covers all 36 states plus the FCT; the public list is grouped and sorted; admin create/update/delete audits and returns `duplicate_location` / `location_not_found`.
 
 ### Jobs
 - Each job is idempotent (run twice, same result) and safe in parallel (two workers, no double processing).

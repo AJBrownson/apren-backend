@@ -1,5 +1,7 @@
 import { signPaystackPayload, verifyPaystackSignature } from './signature.js';
 import type {
+  Bank,
+  CreateSubaccountInput,
   InitializedTransaction,
   InitializeTransactionInput,
   PaystackProvider,
@@ -7,6 +9,8 @@ import type {
   RefundResult,
   ResolvedAccount,
   ResolveAccountInput,
+  SubaccountResult,
+  UpdateSubaccountInput,
   VerifiedTransaction,
 } from './paystack.provider.js';
 
@@ -30,6 +34,14 @@ export interface SignedWebhook {
   readonly signature: string;
 }
 
+const DEFAULT_BANKS: readonly Bank[] = [
+  { name: 'Access Bank', code: '044' },
+  { name: 'First Bank of Nigeria', code: '011' },
+  { name: 'Guaranty Trust Bank', code: '058' },
+  { name: 'United Bank for Africa', code: '033' },
+  { name: 'Zenith Bank', code: '057' },
+];
+
 /**
  * In-memory Paystack for tests (TESTING.md 4). It records what the app asked for and
  * lets a test script the outcomes, so no test ever calls Paystack.
@@ -37,10 +49,15 @@ export interface SignedWebhook {
 export class FakePaystack implements PaystackProvider {
   readonly initialized: InitializeTransactionInput[] = [];
   readonly refunds: Array<{ providerRefundId: string; input: RefundInput }> = [];
+  readonly subaccountsCreated: CreateSubaccountInput[] = [];
+  readonly subaccountUpdates: Array<{ subaccountCode: string; input: UpdateSubaccountInput }> = [];
 
   private readonly transactions = new Map<string, VerifiedTransaction>();
   private readonly refundsById = new Map<string, RefundResult>();
   private readonly accountNames = new Map<string, string>();
+  private readonly subaccountCodes = new Set<string>();
+  private banks: Bank[] = [...DEFAULT_BANKS];
+  private resolveFailure: Error | null = null;
   private sequence = 0;
 
   constructor(private readonly secretKey: string = 'sk_test_fake') {}
@@ -86,8 +103,34 @@ export class FakePaystack implements PaystackProvider {
   }
 
   resolveAccount(input: ResolveAccountInput): Promise<ResolvedAccount> {
+    if (this.resolveFailure !== null) {
+      return Promise.reject(this.resolveFailure);
+    }
     const accountName = this.accountNames.get(input.accountNumber) ?? 'TEST ACCOUNT NAME';
     return Promise.resolve({ accountName, accountNumber: input.accountNumber });
+  }
+
+  createSubaccount(input: CreateSubaccountInput): Promise<SubaccountResult> {
+    this.sequence += 1;
+    const subaccountCode = `ACCT_test_${String(this.sequence)}`;
+    this.subaccountsCreated.push(input);
+    this.subaccountCodes.add(subaccountCode);
+    return Promise.resolve({ subaccountCode });
+  }
+
+  updateSubaccount(
+    subaccountCode: string,
+    input: UpdateSubaccountInput,
+  ): Promise<SubaccountResult> {
+    if (!this.subaccountCodes.has(subaccountCode)) {
+      return Promise.reject(new Error(`FakePaystack: unknown subaccount ${subaccountCode}`));
+    }
+    this.subaccountUpdates.push({ subaccountCode, input });
+    return Promise.resolve({ subaccountCode });
+  }
+
+  listBanks(): Promise<Bank[]> {
+    return Promise.resolve([...this.banks]);
   }
 
   verifyWebhookSignature(rawBody: Buffer, signature: string | undefined): boolean {
@@ -164,5 +207,30 @@ export class FakePaystack implements PaystackProvider {
   /** Test control: sets the account name `resolveAccount` returns for a number. */
   setResolvedAccountName(accountNumber: string, accountName: string): void {
     this.accountNames.set(accountNumber, accountName);
+  }
+
+  /** Test control: makes `resolveAccount` fail, to exercise the error path. */
+  setResolveFailure(error: Error | null): void {
+    this.resolveFailure = error;
+  }
+
+  /** Test control: replaces the bank list returned by `listBanks`. */
+  setBanks(banks: readonly Bank[]): void {
+    this.banks = [...banks];
+  }
+
+  /** Test control: clears recorded calls and scripted outcomes between tests. */
+  reset(): void {
+    this.initialized.length = 0;
+    this.refunds.length = 0;
+    this.subaccountsCreated.length = 0;
+    this.subaccountUpdates.length = 0;
+    this.transactions.clear();
+    this.refundsById.clear();
+    this.accountNames.clear();
+    this.subaccountCodes.clear();
+    this.banks = [...DEFAULT_BANKS];
+    this.resolveFailure = null;
+    this.sequence = 0;
   }
 }

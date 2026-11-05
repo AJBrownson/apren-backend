@@ -1,5 +1,5 @@
 import type { Request, RequestHandler } from 'express';
-import type { AdminRole } from '../generated/prisma/client.js';
+import type { AdminRole, StaffRole } from '../generated/prisma/client.js';
 import { AppError } from '../lib/errors.js';
 import type { ActorService } from '../modules/auth/actor.service.js';
 import type {
@@ -7,6 +7,7 @@ import type {
   Actor,
   AdminActor,
   ApiRole,
+  PartnerActor,
   TokenVerifier,
 } from '../modules/auth/auth.types.js';
 
@@ -95,6 +96,30 @@ export function requireAdminRole(...roles: readonly AdminRole[]): RequestHandler
   };
 }
 
+/**
+ * Partner-side role guard, applied after `requireRole('partner')`. The owner and
+ * managers run the business; FRONT_DESK only reaches calendar and booking routes
+ * (API.md), which is enforced when those routes land.
+ */
+export function requireStaffRole(...roles: readonly StaffRole[]): RequestHandler {
+  return (req, _res, next) => {
+    const actor = req.actor;
+    if (actor === undefined) {
+      next(new AppError('UNAUTHENTICATED', 401, { reason: 'missing_token' }));
+      return;
+    }
+    if (actor.role !== 'partner' && actor.role !== 'partner_staff') {
+      next(new AppError('FORBIDDEN', 403, { reason: 'wrong_role' }));
+      return;
+    }
+    if (!roles.includes(actor.staff.role)) {
+      next(new AppError('FORBIDDEN', 403, { reason: 'wrong_staff_role' }));
+      return;
+    }
+    next();
+  };
+}
+
 /** Controllers call these so TypeScript knows the middleware ran. */
 export function requireClaims(req: Request): AccessTokenClaims {
   if (req.auth === undefined) {
@@ -121,6 +146,14 @@ export function requireAdminActor(req: Request): AdminActor {
 export function requireGuestActor(req: Request): Actor & { readonly role: 'guest' } {
   const actor = requireActor(req);
   if (actor.role !== 'guest') {
+    throw new AppError('FORBIDDEN', 403, { reason: 'wrong_role' });
+  }
+  return actor;
+}
+
+export function requirePartnerActor(req: Request): PartnerActor {
+  const actor = requireActor(req);
+  if (actor.role !== 'partner' && actor.role !== 'partner_staff') {
     throw new AppError('FORBIDDEN', 403, { reason: 'wrong_role' });
   }
   return actor;

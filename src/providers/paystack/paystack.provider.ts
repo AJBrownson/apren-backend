@@ -57,11 +57,48 @@ export interface ResolvedAccount {
   readonly accountNumber: string;
 }
 
+export interface Bank {
+  readonly name: string;
+  readonly code: string;
+}
+
+export interface CreateSubaccountInput {
+  readonly businessName: string;
+  readonly bankCode: string;
+  readonly accountNumber: string;
+  /**
+   * Paystack requires a percentage on every subaccount even though 7even passes a
+   * flat `transaction_charge` per transaction and uses `bearer: account`. Use 0.
+   */
+  readonly percentageCharge: number;
+  readonly primaryContactEmail?: string;
+  readonly primaryContactName?: string;
+  readonly primaryContactPhone?: string;
+}
+
+export interface UpdateSubaccountInput {
+  readonly businessName?: string;
+  readonly bankCode: string;
+  readonly accountNumber: string;
+}
+
+export interface SubaccountResult {
+  readonly subaccountCode: string;
+}
+
 export interface PaystackProvider {
   initializeTransaction(input: InitializeTransactionInput): Promise<InitializedTransaction>;
   verifyTransaction(reference: string): Promise<VerifiedTransaction>;
   refundTransaction(input: RefundInput): Promise<RefundResult>;
   resolveAccount(input: ResolveAccountInput): Promise<ResolvedAccount>;
+  /** Creates the settlement account that a verified partner is paid into. */
+  createSubaccount(input: CreateSubaccountInput): Promise<SubaccountResult>;
+  /** Re-points an existing subaccount after a pre-approval bank-detail change. */
+  updateSubaccount(
+    subaccountCode: string,
+    input: UpdateSubaccountInput,
+  ): Promise<SubaccountResult>;
+  listBanks(): Promise<Bank[]>;
   /** HMAC SHA512 of the raw request body, compared against `x-paystack-signature`. */
   verifyWebhookSignature(rawBody: Buffer, signature: string | undefined): boolean;
 }

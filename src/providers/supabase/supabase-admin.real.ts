@@ -5,6 +5,7 @@ import type {
   SupabaseAdminProvider,
   SupabaseUser,
 } from './supabase-admin.provider.js';
+import { SupabaseEmailInUseError } from './supabase-admin.provider.js';
 
 interface SupabaseUserResponse {
   readonly id?: unknown;
@@ -97,6 +98,9 @@ export class SupabaseAdminClient implements SupabaseAdminProvider {
     });
 
     if (!response.ok) {
+      if (response.status === 409 || response.status === 422) {
+        throw new SupabaseEmailInUseError(input.email);
+      }
       throw new Error(`Supabase admin createUser failed with status ${response.status}`);
     }
 

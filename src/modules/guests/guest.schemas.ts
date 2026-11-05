@@ -1,7 +1,7 @@
 import { z } from 'zod';
+import { PHONE_PATTERN } from '../../lib/validation.js';
 
-/** E.164. Local Nigerian formats are converted client-side; the API stores one shape. */
-export const PHONE_PATTERN = /^\+[1-9]\d{7,14}$/;
+export { PHONE_PATTERN };
 
 const locale = z.enum(['en', 'pcm']);
 

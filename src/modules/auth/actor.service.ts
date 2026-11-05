@@ -52,6 +52,9 @@ export class ActorService {
     if (!staff.isActive) {
       throw new AppError('FORBIDDEN', 403, { reason: 'inactive' });
     }
+    if (staff.partner.status === 'SUSPENDED') {
+      throw new AppError('FORBIDDEN', 403, { reason: 'partner_suspended' });
+    }
     return { role, apiRole: 'partner', claims, staff };
   }
 }

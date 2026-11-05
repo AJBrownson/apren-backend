@@ -51,7 +51,7 @@ src/
   middleware/            auth, role guards, validate, rate-limit, error handler, request-id
   providers/             paystack/, openai/, email/, push/, supabase/ (interfaces + real + fake)
   modules/
-    auth/ guests/ partners/ admin/ listings/ inventory/ search/
+    auth/ guests/ partners/ locations/ admin/ listings/ inventory/ search/
     bookings/ payments/ points/ notifications/ reviews/ settings/
       <module>.routes.ts
       <module>.controller.ts
@@ -77,8 +77,9 @@ A module writes only to tables it owns. To change another module's data, call it
 | auth | (none, reads auth.users via Supabase API) | JWT verification, actor resolution, bootstrap |
 | guests | Guest | Profile, locale, email verification state |
 | partners | Partner, PartnerStaff | Onboarding, bank/subaccount, staff |
+| locations | Location | Public state and city list, admin CRUD, seed |
 | admin | Admin, AuditLog | Review queues, overrides, audit |
-| listings | Listing, ListingTranslation, ListingImage, StayDetails, DiningDetails, ExperienceDetails, Location | Content, review lifecycle, state and city list |
+| listings | Listing, ListingTranslation, ListingImage, StayDetails, DiningDetails, ExperienceDetails | Content, review lifecycle |
 | inventory | RoomType, RoomTypeTranslation, RoomInventory, DiningSlot, ExperienceSession | Availability and prices |
 | search | (reads only) | Filters, full text, AI query parsing |
 | bookings | Booking, BookingItem, BookingNight | State machine, holds, cancellation |
@@ -171,6 +172,8 @@ The hotel absorbs the points discount: it receives cash minus commission, and 7e
 
 ### 6.3 Paystack flow
 
+Subaccounts are created during onboarding, not at approval. Paystack needs the full account number to create or update a settlement subaccount and the platform must never store it, so the number is only in memory on the `POST /v1/partner/bank-details` request: resolve the account name, call `createSubaccount` (or `updateSubaccount` on the stored code while the partner is still `PENDING_REVIEW`/`REJECTED`), then persist `bankCode`, `bankAccountLast4`, `bankAccountName` and `paystackSubaccountCode` in one transaction. Approval only checks that `paystackSubaccountCode` is present (`409 SUBACCOUNT_MISSING` otherwise); it never has the number and therefore never calls Paystack. `percentage_charge` is `0` because commission is passed per transaction as a flat `transaction_charge` with `bearer: "account"`. Re-check both against live test mode in Phase 8.
+
 1. `POST /v1/bookings/:id/pay` creates a Payment row (status INITIATED, unique `reference`) and calls Paystack Initialize Transaction with: guest email, `amount` = cashAmountKobo, `reference`, `callback_url`, `subaccount` = partner's subaccount code, `transaction_charge` = commissionKobo (flat, in kobo), `bearer: "account"` (so 7even bears the Paystack fee), and metadata `{ bookingId }`. Return `authorization_url`.
 2. `POST /v1/webhooks/paystack` uses the raw body. Verify `x-paystack-signature` (HMAC SHA512 of the raw body with the secret key). Insert a PaymentEvent with a unique event key. If it already exists, return 200 and stop. Otherwise enqueue `process-paystack-event` and return 200 immediately.
 3. The processor handles `charge.success`: check reference exists, amount equals `cashAmountKobo`, currency NGN. On mismatch, mark the event with an error and alert, do not confirm. On match, in one transaction: Payment SUCCESS (store fee and channel), write ledger entries, move the booking to CONFIRMED or AWAITING_PARTNER.
@@ -225,7 +228,9 @@ Refund math: `refundCash = floor(cashAmountKobo * pct)`, `commissionReversed = r
   - Bootstrap verifies the token but does not require an actor row yet. The email and `email_confirmed_at` come from the Supabase admin API, never from the body or the token.
   - It returns `201` when it created the guest and `200` when the guest already existed. It never overwrites an existing role claim, and it refuses a token whose claim is already `partner`, `partner_staff` or `admin` (`FORBIDDEN`, `reason: role_mismatch`).
   - The bonus is idempotent (`idempotencyKey = signup:{guestId}`), so parallel bootstrap calls grant it once. `GET /v1/me` also fills `Guest.emailVerifiedAt` (and grants the bonus) when the guest verifies after bootstrap, so the frontend does not have to time the call.
-- Middleware: `authenticate` (verify token, attach `req.actor`), then `requireRole(...)`, then ownership checks inside services (a partner can only touch its own listings). `authenticateToken` verifies without resolving an actor and is used only by bootstrap. 401 means the token is untrusted; 403 means it is trusted but there is no usable actor or the role does not match. `details.reason` carries the machine-readable cause.
+- Middleware: `authenticate` (verify token, attach `req.actor`), then `requireRole(...)`, then ownership checks inside services (a partner can only touch its own listings). `authenticateToken` verifies without resolving an actor and is used only by bootstrap and partner registration. 401 means the token is untrusted; 403 means it is trusted but there is no usable actor or the role does not match. `details.reason` carries the machine-readable cause.
+- Partner onboarding: `POST /v1/partners/register` creates the `Partner` (`PENDING_REVIEW`) and its OWNER `PartnerStaff` row in one transaction, then writes the `partner` claim. It is idempotent (201 create, 200 repeat). An existing guest may register: the `Guest` row stays, but the login now has the `partner` role and the guest endpoints are unavailable, because one login has one role. Invited staff get a Supabase user, a `PartnerStaff` row and the `partner_staff` claim; the invitee signs in by magic link. The Supabase session must be refreshed after either call, because the old access token does not carry the new claim.
+- Partner status: `SUSPENDED` blocks every partner-side request in `ActorService` (`403`, `reason: partner_suspended`), even for an active staff row. Deactivated staff (`isActive = false`) are blocked with `reason: inactive`. `OWNER`/`MANAGER` may change the business and bank details; only `OWNER` manages staff (`requireStaffRole`), and the last active owner cannot be removed.
 - RLS: enable Row Level Security on every table in `public` with no policies. Prisma connects as a privileged role and bypasses RLS, so the backend works, but the public anon key can read nothing. A test asserts every public table has RLS on.
 
 ## 9. Languages (en and pcm)
@@ -301,6 +306,7 @@ Partners with a PMS login see requests in the app first, with push and email as 
 - CI (GitHub Actions): install, `prisma generate`, typecheck, lint, test against a Supabase Postgres database in the `TEST_DATABASE_URL` secret. Render deploys `main` after CI passes.
 - Migrations are forward-only and applied in the Render pre-deploy command with `npm run db:deploy`.
 - `npm run db:deploy` runs `src/database/migrate.ts` rather than `prisma migrate deploy`. Prisma Migrate takes a Postgres advisory lock that the Supabase connection pooler cannot hold across its server sessions, so it fails with P1002 after applying the DDL. The runner applies one migration per transaction and records the same `_prisma_migrations` rows (same sha256 checksums), so `prisma migrate deploy` and the runner can follow each other. `npm run db:deploy:prisma` still runs the Prisma command for a direct (non-pooled) connection. `npm run db:migrate` (`prisma migrate dev`) needs a direct connection too; on this project, generate migration SQL with `prisma migrate diff --from-empty --to-schema prisma/schema.prisma --script` (or an equivalent diff) and add it as a new folder.
+- `npm run db:seed:locations` seeds the 36 states plus the Federal Capital Territory and their major cities. It is idempotent (`createMany` with `skipDuplicates`), so it is safe to run on every deploy and after adding a city to `src/modules/locations/locations.data.ts`.
 - Prisma 7 keeps the datasource URL out of `schema.prisma`: `prisma.config.ts` reads `DIRECT_URL ?? DATABASE_URL` for the CLI, and `src/lib/prisma.ts` passes `DATABASE_URL` to the `pg` driver adapter at runtime.
 
 Environment variables: `NODE_ENV`, `PORT`, `DATABASE_URL`, `DIRECT_URL`, `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `SUPABASE_JWT_SECRET` (if HS256), `PAYSTACK_SECRET_KEY`, `PAYSTACK_CALLBACK_URL`, `OPENAI_API_KEY`, `OPENAI_MODEL`, `RESEND_API_KEY`, `EMAIL_FROM`, `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT`, `CORS_ORIGINS`, `SENTRY_DSN`, `LOG_LEVEL`, `TEST_DATABASE_URL` (tests only: the suite creates `seven_test_1..n` from it, so the role needs `CREATE DATABASE`).
@@ -352,6 +358,8 @@ Tiers must be strictly descending by `hoursBeforeStart`; percentages are integer
 | Postgres search, no engine | Hundreds of listings, interface keeps the door open |
 | pg-boss | No Redis to run or pay for |
 | Subaccount split with per-transaction commission | Points change the cash amount, so a fixed percentage on the subaccount would be wrong |
+| Subaccount created on bank-details save, not on approval | The full account number may only live in memory, and the admin approval call does not have it; approval verifies that the code exists |
+| One login has one role | Supabase `app_metadata.role` is a single value; a guest who becomes a partner keeps the row but loses the guest endpoints |
 | Materialized per-date inventory | Simple atomic reservation and simple search SQL |
 | Append-only points and money ledgers | Auditable, easy to reconcile, safe to change rates |
 | Partner app is a client of the same API | One backend, no duplicate logic |

@@ -19,6 +19,8 @@ beforeEach(async () => {
   clock.reset();
   const { truncateAllTables } = await import('../helpers/db.js');
   await truncateAllTables();
+  const { resetSettingsCaches } = await import('../../src/modules/settings/settings.service.js');
+  resetSettingsCaches();
 });
 
 afterEach(() => {

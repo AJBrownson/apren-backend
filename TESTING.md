@@ -44,17 +44,19 @@ Every external service is an interface in `src/providers/*`. The container picks
 - `FakePaystack`: records `initialize` calls (assert `subaccount`, `transaction_charge`, `amount`, `bearer`), generates references, supports `simulateChargeSuccess(reference, { feeKobo })`, `simulateChargeFailed`, `simulateRefundProcessed`. Helper `signedWebhook(payload)` signs with the test secret so the real signature check runs.
 - `FakeOpenAI`: returns scripted JSON for search parsing and Pidgin drafts. Test the invalid-output path too (garbage JSON, unknown city, negative price).
 - `FakeEmail`, `FakePush`: collect sent messages in memory.
-- `FakeSupabaseAdmin`: in-memory users, `email_confirmed_at`, app_metadata updates.
+- `FakeSupabaseAdmin`: in-memory users, `email_confirmed_at`, app_metadata updates, and `createUser` for the admin script.
 - `clock`: services read time from `clock.now()`. Tests set it directly. Use it for hold expiry, deadlines, cancellation tiers, and job windows. Avoid sleeping in tests.
-- Auth: tests replace `verifyAccessToken` with a verifier that decodes a plain JSON token. Helper `authHeader(actor)` returns the header for a guest, partner staff or admin created by a factory.
+- Auth: tests pass `tokenVerifier` to `createApp` and use `createTestVerifier()`, which decodes a plain JSON token built by `issueTestToken({ sub, email, role, userMetadataRole })`. Factories return an `actor` with a ready `header`. `createTestContext()` (in `test/helpers/app.ts`) wires the app, the real service graph and a `FakeSupabaseAdmin` the test can control, with the rate limiter raised so matrix suites cannot throttle themselves.
 
 ## 5. Factories (`test/factories`)
 
-`guest({ verified, points })`, `partner({ status, withSubaccount })`, `partnerStaff({ role })`, `admin()`, `stayListing({ units, priceKobo, mode, acceptsPoints, maxPointsPercent })`, `diningListing({ capacity, pointsCost })`, `experienceListing({ capacity, priceKobo })`, `inventoryRange(roomTypeId, from, to)`, `booking({ status, ... })`, `setSettings(partial)`.
+`guest({ verified, points })`, `partnerStaff({ staffRole, partnerStatus, isActive })`, `admin({ role, isActive })`, `setSettings(partial)` exist from Phase 1. Later phases add `partner(...)`, the listing factories, `inventoryRange(...)` and `booking(...)`.
 
-Factories return the entity plus an `actor` for auth headers. Defaults produce a valid, bookable listing so tests only specify what they care about.
+Factories return the entity plus an `actor` for auth headers. Defaults produce a valid, verified actor so tests only specify what they care about.
 
 ## 6. Required test matrix
+
+The role matrix is one table in `src/__tests__/role-matrix.int.test.ts`, driven by `expectRoleMatrix(app, cases, actors)` in `test/helpers/role-matrix.ts`. Every new route adds a row with its expected 401, 403 and 2xx statuses. The helper also asserts the error codes (`UNAUTHENTICATED`, `FORBIDDEN`) and that a rejected call returns no `data`.
 
 Each row must exist before the module is considered done.
 

@@ -2,13 +2,18 @@
  * Supabase admin seam (ARCHITECTURE.md 8). Roles are written to `app_metadata`
  * server-side only; email verification is read from Supabase, never from the client.
  */
-export type ActorRole = 'guest' | 'partner' | 'admin';
+export type ActorRole = 'guest' | 'partner' | 'partner_staff' | 'admin';
 
 export interface SupabaseUser {
   readonly id: string;
   readonly email: string | null;
   readonly emailConfirmedAt: string | null;
   readonly appMetadata: Record<string, unknown>;
+}
+
+export interface CreateSupabaseUserInput {
+  readonly email: string;
+  readonly fullName?: string;
 }
 
 export interface SignedUpload {
@@ -20,5 +25,7 @@ export interface SignedUpload {
 export interface SupabaseAdminProvider {
   getUser(authUserId: string): Promise<SupabaseUser | null>;
   setRole(authUserId: string, role: ActorRole): Promise<void>;
+  /** Creates an email-confirmed user without a password (they sign in by magic link). */
+  createUser(input: CreateSupabaseUserInput): Promise<SupabaseUser>;
   createSignedUploadUrl(bucket: string, path: string): Promise<SignedUpload>;
 }

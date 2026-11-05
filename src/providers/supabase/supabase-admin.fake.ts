@@ -1,5 +1,7 @@
+import { randomUUID } from 'node:crypto';
 import type {
   ActorRole,
+  CreateSupabaseUserInput,
   SignedUpload,
   SupabaseAdminProvider,
   SupabaseUser,
@@ -27,7 +29,7 @@ export class FakeSupabaseAdmin implements SupabaseAdminProvider {
   addUser(input: FakeSupabaseUserInput): SupabaseUser {
     const user: SupabaseUser = {
       id: input.id,
-      email: input.email ?? null,
+      email: input.email?.toLowerCase() ?? null,
       emailConfirmedAt: input.emailConfirmedAt ?? null,
       appMetadata: {},
     };
@@ -46,6 +48,17 @@ export class FakeSupabaseAdmin implements SupabaseAdminProvider {
     }
     this.users.set(authUserId, { ...user, appMetadata: { ...user.appMetadata, role } });
     return Promise.resolve();
+  }
+
+  createUser(input: CreateSupabaseUserInput): Promise<SupabaseUser> {
+    const email = input.email.toLowerCase();
+    const exists = [...this.users.values()].some((user) => user.email === email);
+    if (exists) {
+      return Promise.reject(new Error(`FakeSupabaseAdmin: email ${email} already exists`));
+    }
+    return Promise.resolve(
+      this.addUser({ id: randomUUID(), email, emailConfirmedAt: new Date().toISOString() }),
+    );
   }
 
   createSignedUploadUrl(bucket: string, path: string): Promise<SignedUpload> {

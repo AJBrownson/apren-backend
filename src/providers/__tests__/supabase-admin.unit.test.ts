@@ -1,0 +1,154 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { SupabaseAdminClient } from '../supabase/supabase-admin.real.js';
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'content-type': 'application/json' },
+  });
+}
+
+const SERVICE_KEY = 'service-role-key-must-not-leak';
+
+function client(): SupabaseAdminClient {
+  return new SupabaseAdminClient('https://project.test/', SERVICE_KEY);
+}
+
+describe('SupabaseAdminClient.getUser', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('maps the GoTrue user and authenticates with the service role key', async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
+      jsonResponse({
+        id: 'u1',
+        email: 'Guest@Example.com',
+        email_confirmed_at: '2026-11-04T09:00:00.000Z',
+        app_metadata: { provider: 'email', role: 'guest' },
+      }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const user = await client().getUser('u1');
+
+    expect(user).toEqual({
+      id: 'u1',
+      email: 'guest@example.com',
+      emailConfirmedAt: '2026-11-04T09:00:00.000Z',
+      appMetadata: { provider: 'email', role: 'guest' },
+    });
+
+    const [url, init] = fetchMock.mock.calls[0] ?? [];
+    expect(url).toBe('https://project.test/auth/v1/admin/users/u1');
+    expect((init as RequestInit | undefined)?.headers).toMatchObject({
+      apikey: SERVICE_KEY,
+      authorization: `Bearer ${SERVICE_KEY}`,
+    });
+  });
+
+  it('returns null when Supabase does not know the user', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn<typeof fetch>().mockResolvedValue(jsonResponse({ message: 'not found' }, 404)),
+    );
+
+    await expect(client().getUser('missing')).resolves.toBeNull();
+  });
+
+  it('throws without exposing the service role key', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn<typeof fetch>().mockResolvedValue(jsonResponse({ message: 'boom' }, 500)),
+    );
+
+    const error: unknown = await client()
+      .getUser('u1')
+      .catch((thrown: unknown) => thrown);
+
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toBe('Supabase admin getUser failed with status 500');
+    expect((error as Error).message).not.toContain(SERVICE_KEY);
+  });
+});
+
+describe('SupabaseAdminClient.setRole', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('merges the role into the existing app_metadata instead of replacing it', async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        jsonResponse({
+          id: 'u1',
+          email: 'guest@example.com',
+          app_metadata: { provider: 'email', providers: ['email'] },
+        }),
+      )
+      .mockResolvedValueOnce(jsonResponse({ id: 'u1' }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await client().setRole('u1', 'admin');
+
+    const [url, init] = fetchMock.mock.calls[1] ?? [];
+    expect(url).toBe('https://project.test/auth/v1/admin/users/u1');
+    expect((init as RequestInit | undefined)?.method).toBe('PUT');
+    expect(JSON.parse(String((init as RequestInit | undefined)?.body))).toEqual({
+      app_metadata: { provider: 'email', providers: ['email'], role: 'admin' },
+    });
+  });
+
+  it('refuses to write a role for an unknown user', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn<typeof fetch>().mockResolvedValue(jsonResponse({ message: 'not found' }, 404)),
+    );
+
+    await expect(client().setRole('missing', 'admin')).rejects.toThrow(/unknown auth user/);
+  });
+});
+
+describe('SupabaseAdminClient.createUser', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('creates an email-confirmed user without a password', async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
+      jsonResponse({
+        id: 'u2',
+        email: 'owner@example.com',
+        email_confirmed_at: '2026-11-04T09:00:00.000Z',
+        app_metadata: {},
+      }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const user = await client().createUser({
+      email: 'owner@example.com',
+      fullName: 'Owner Name',
+    });
+
+    expect(user.id).toBe('u2');
+    const [url, init] = fetchMock.mock.calls[0] ?? [];
+    expect(url).toBe('https://project.test/auth/v1/admin/users');
+    expect(JSON.parse(String((init as RequestInit | undefined)?.body))).toEqual({
+      email: 'owner@example.com',
+      email_confirm: true,
+      user_metadata: { full_name: 'Owner Name' },
+    });
+  });
+
+  it('fails loudly when Supabase rejects the create', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn<typeof fetch>().mockResolvedValue(jsonResponse({ message: 'exists' }, 422)),
+    );
+
+    await expect(
+      client().createUser({ email: 'owner@example.com' }),
+    ).rejects.toThrow(/createUser failed with status 422/);
+  });
+});

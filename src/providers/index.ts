@@ -43,6 +43,6 @@ export function createProviders(config: AppConfig): Providers {
     openai: new OpenAiClient(config.openai.apiKey ?? '', config.openai.model),
     email: new EmailClient(config.email.resendApiKey ?? '', config.email.from ?? ''),
     push: new PushClient(config.push.subject ?? ''),
-    supabaseAdmin: new SupabaseAdminClient(config.supabaseUrl),
+    supabaseAdmin: new SupabaseAdminClient(config.supabaseUrl, config.supabaseServiceRoleKey),
   };
 }

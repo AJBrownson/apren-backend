@@ -45,6 +45,32 @@ Base path: `/v1`. JSON in and out. This is the contract the frontend and the par
 | GET `/v1/me` | any | Current actor with role and profile |
 | PATCH `/v1/me` | guest | Name, phone, `preferredLocale` |
 
+### Auth details
+
+`POST /v1/auth/bootstrap` body (`.strict()`, unknown fields rejected):
+
+```json
+{ "fullName": "Ada Obi", "phone": "+2348012345678", "preferredLocale": "en" }
+```
+
+`201` when the guest was created, `200` when it already existed. The response is the same object as `GET /v1/me`. Email and verification state come from Supabase, never from the body. Call it after sign up and again after confirming the email: the signup bonus is granted on the first call that sees a verified email, once per guest.
+
+`GET /v1/me` returns the API role plus the profile for that role:
+
+```json
+{ "data": { "role": "guest", "id": "…", "email": "ada@example.com", "fullName": "Ada Obi", "phone": null, "preferredLocale": "en", "pointsBalance": 500, "emailVerifiedAt": "2026-11-04T09:00:00.000Z" } }
+{ "data": { "role": "partner", "staffId": "…", "email": "owner@hotel.example", "fullName": "Owner Name", "staffRole": "OWNER", "partner": { "id": "…", "businessName": "Hotel Example", "status": "VERIFIED" } } }
+{ "data": { "role": "admin", "id": "…", "email": "owner@7even.example", "fullName": "Owner Name", "adminRole": "SUPER" } }
+```
+
+`PATCH /v1/me` body: `fullName?`, `phone?` (E.164; `null` clears it), `preferredLocale?` (`en` or `pcm`). At least one field is required.
+
+Role and status rules:
+
+- `partner` in this document means any partner-side login. The JWT claim is `partner` (owner) or `partner_staff`; both satisfy a `partner` guard, and `staffRole` distinguishes them.
+- The role is read only from `app_metadata.role`. A role placed in `user_metadata` is ignored.
+- `401 UNAUTHENTICATED`: the token is missing, malformed, expired or not issued by this project. `403 FORBIDDEN`: the token is valid, but the caller has no actor row, is inactive or deleted, or lacks the role. `details.reason` is one of `missing_token`, `invalid_token`, `role_missing`, `actor_not_found`, `inactive`, `deleted`, `wrong_role`, `wrong_admin_role`, `role_mismatch`.
+
 ## Guest: bookings
 
 | Method and path | Purpose |
@@ -142,6 +168,11 @@ Role inside the business: OWNER and MANAGER can do everything below. FRONT_DESK 
 | GET/PUT `/v1/admin/settings/:key` | Runtime settings with zod validation |
 | GET `/v1/admin/audit-logs` | Filter by entity, actor, date |
 | CRUD `/v1/admin/locations` | Manage the location list |
+
+### Admin details
+
+- Settings: `GET` returns `{ "data": { "key": "commissionBps", "value": 1500 } }`, and an unknown key is `404 NOT_FOUND`. `PUT` takes `{ "value": ... }`, validates it against the key's schema (`400 VALIDATION_ERROR` when invalid) and is restricted to admin role `SUPER`. Every write records `settings.updated` with the actor, before and after.
+- Every admin mutation writes an `AuditLog` row (`actorType`, `actorId`, `action`, `entityType`, `entityId`, `diff`, `requestId`, `ip`). Action names follow `entity.verb`, for example `settings.updated`, `admin.created`, `listing.approved`.
 
 ## Booking response shape (guest view)
 

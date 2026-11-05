@@ -218,11 +218,14 @@ Refund math: `refundCash = floor(cashAmountKobo * pct)`, `commissionReversed = r
 ## 8. Auth and roles
 
 - Frontends use the Supabase client for sign up and sign in (email and password or magic link, email confirmation on). No SMS OTP in v1.
-- Express verifies the access token on every request with `jose` (JWKS if the project uses asymmetric keys, otherwise the HS256 secret). Wrap it in `verifyAccessToken()` so the method can change.
+- Express verifies the access token on every request with `jose` (JWKS if the project uses asymmetric keys, otherwise the HS256 secret). Wrap it in `verifyAccessToken()` so the method can change. `SUPABASE_JWT_SECRET` selects HS256; when it is empty the verifier uses the project JWKS. Both paths check the issuer `<SUPABASE_URL>/auth/v1` and audience `authenticated`, so anon and service keys are rejected. The JWKS path is tested against a local key set served on `127.0.0.1`, so the suite never calls Supabase.
 - Role lives in `app_metadata.role` (`guest`, `partner`, `partner_staff`, `admin`). Never use `user_metadata`, which users can edit. The backend sets `app_metadata` through the Supabase admin API.
 - Actors have separate tables: Guest, Partner (the business), PartnerStaff (every partner-side login, including the owner), Admin. Each has a unique `authUserId` (a uuid pointing at `auth.users`, no FK in Prisma).
-- Bootstrap: after first login the frontend calls `POST /v1/auth/bootstrap` (guest) or `POST /v1/partners/register` (partner). These create the row, set the role claim, and grant the signup bonus once email is verified. Admins are created by a script, never by an endpoint.
-- Middleware: `authenticate` (verify token, attach `req.actor`), then `requireRole(...)`, then ownership checks inside services (a partner can only touch its own listings).
+- Bootstrap: after first login the frontend calls `POST /v1/auth/bootstrap` (guest) or `POST /v1/partners/register` (partner). These create the row, set the role claim, and grant the signup bonus once email is verified. Admins are created by a script, never by an endpoint: `npm run admin:create -- --email <email> --name "<full name>" [--role SUPER|REVIEWER|FINANCE|SUPPORT] [--auth-user-id <uuid>]`. Without `--auth-user-id` the script creates an email-confirmed Supabase user with no password (magic-link login). Re-running for an existing admin only re-asserts the role claim.
+  - Bootstrap verifies the token but does not require an actor row yet. The email and `email_confirmed_at` come from the Supabase admin API, never from the body or the token.
+  - It returns `201` when it created the guest and `200` when the guest already existed. It never overwrites an existing role claim, and it refuses a token whose claim is already `partner`, `partner_staff` or `admin` (`FORBIDDEN`, `reason: role_mismatch`).
+  - The bonus is idempotent (`idempotencyKey = signup:{guestId}`), so parallel bootstrap calls grant it once. `GET /v1/me` also fills `Guest.emailVerifiedAt` (and grants the bonus) when the guest verifies after bootstrap, so the frontend does not have to time the call.
+- Middleware: `authenticate` (verify token, attach `req.actor`), then `requireRole(...)`, then ownership checks inside services (a partner can only touch its own listings). `authenticateToken` verifies without resolving an actor and is used only by bootstrap. 401 means the token is untrusted; 403 means it is trusted but there is no usable actor or the role does not match. `details.reason` carries the machine-readable cause.
 - RLS: enable Row Level Security on every table in `public` with no policies. Prisma connects as a privileged role and bypasses RLS, so the backend works, but the public anon key can read nothing. A test asserts every public table has RLS on.
 
 ## 9. Languages (en and pcm)
@@ -319,7 +322,25 @@ Environment variables: `NODE_ENV`, `PORT`, `DATABASE_URL`, `DIRECT_URL`, `SUPABA
 | diningPointsRefundOnAttend | true |
 | cancellationPolicy | see 6.5 |
 
-Settings are cached in memory for 60 seconds and validated with zod on write.
+Settings are cached in memory for 60 seconds and validated with zod on write. Reads re-validate too, so a hand-edited row falls back to its default instead of reaching business logic. Writes are restricted to admin role `SUPER` and every write records `settings.updated` in the AuditLog in the same transaction.
+
+`pointValueKobo` and `minCashKobo` are stored and validated as integers; code converts them to `bigint` kobo before any arithmetic.
+
+`cancellationPolicy` is a JSON object validated on write:
+
+```json
+{
+  "stayOrExperienceTiers": [
+    { "hoursBeforeStart": 48, "cashRefundPercent": 100, "pointsRefundPercent": 100 },
+    { "hoursBeforeStart": 24, "cashRefundPercent": 50, "pointsRefundPercent": 50 },
+    { "hoursBeforeStart": 0, "cashRefundPercent": 0, "pointsRefundPercent": 0 }
+  ],
+  "partnerCancelled": { "cashRefundPercent": 100, "pointsRefundPercent": 100 },
+  "dining": { "cancelHoursBeforeSlot": 2 }
+}
+```
+
+Tiers must be strictly descending by `hoursBeforeStart`; percentages are integers from 0 to 100. Phase 6 reads this shape, and the owner can change the numbers without a deploy.
 
 ## 16. Decision log
 

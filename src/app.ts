@@ -14,12 +14,22 @@ import {
   rateLimitMiddleware,
   type RateLimitOptions,
 } from './middleware/security.js';
+import { createAccessTokenVerifier } from './modules/auth/token-verifier.js';
+import type { TokenVerifier } from './modules/auth/auth.types.js';
+import { createProviders, type Providers } from './providers/index.js';
 import { createHealthRouter } from './routes/health.routes.js';
 import { createApiRouter } from './routes/index.js';
+import { createServices, type Services } from './services.js';
 
 export interface CreateAppOptions {
   /** Overridden in tests so the app can share the suite's client, or to simulate an outage. */
   readonly prisma?: PrismaClient;
+  /** Tests pass fakes they control (for example to set email verification). */
+  readonly providers?: Providers;
+  /** Tests share the same service graph they assert against. */
+  readonly services?: Services;
+  /** Tests pass a decoder for plain JSON tokens (TESTING.md 4). */
+  readonly tokenVerifier?: TokenVerifier;
   /** Tests lower this to prove the limiter returns RATE_LIMITED. */
   readonly rateLimit?: RateLimitOptions;
 }
@@ -27,6 +37,15 @@ export interface CreateAppOptions {
 /** Express app factory with no `listen`, so Supertest can drive it directly. */
 export function createApp(options: CreateAppOptions = {}): Express {
   const prisma = options.prisma ?? defaultPrisma;
+  const providers = options.providers ?? createProviders(config);
+  const verifier =
+    options.tokenVerifier ??
+    createAccessTokenVerifier({
+      supabaseUrl: config.supabaseUrl,
+      jwksUrl: config.supabaseJwksUrl,
+      jwtSecret: config.supabaseJwtSecret,
+    });
+  const services = options.services ?? createServices({ prisma, providers });
   const app = express();
 
   app.disable('x-powered-by');
@@ -41,7 +60,7 @@ export function createApp(options: CreateAppOptions = {}): Express {
   app.use(rateLimitMiddleware(options.rateLimit));
 
   app.use(createHealthRouter({ prisma }));
-  app.use(HTTP.API_PREFIX, createApiRouter());
+  app.use(HTTP.API_PREFIX, createApiRouter({ verifier, services }));
 
   app.use(notFound);
   app.use(errorHandler);

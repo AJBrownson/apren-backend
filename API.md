@@ -47,6 +47,22 @@ Base path: `/v1`. JSON in and out. This is the contract the frontend and the par
 
 The list comes from the `Location` table. Seed it with `npm run db:seed:locations` (idempotent: it only inserts missing state/city pairs).
 
+### Search details
+
+`GET /v1/listings` is public and returns `{ data: [...], nextCursor: string | null }` containing only `APPROVED`, non-deleted listings from `VERIFIED` partners:
+
+- Query parameters (`.strict()`): `vertical` (`STAY` | `DINING` | `EXPERIENCE`), `state`, `city`, `q`, `checkIn` (`YYYY-MM-DD`), `checkOut` (`YYYY-MM-DD`), `date` (`YYYY-MM-DD`), `guests` (`1..100`), `rooms` (`1..50`), `minPriceKobo`, `maxPriceKobo`, `amenities` (comma-separated or repeated query values), `sort` (`relevance` | `price_asc` | `price_desc` | `rating`), `limit` (`1..100`, default `20`), `cursor` and `lang` (`en` | `pcm`).
+- `checkIn` and `checkOut` must be sent together with `checkOut > checkIn` and at most `366` nights (`400 VALIDATION_ERROR` otherwise).
+- Availability, guest/room capacity and price filters are evaluated per candidate unit (`RoomType` + `RoomInventory` for `STAY`, `DiningSlot` + `DiningDetails.maxPartySize` for `DINING`, `ExperienceSession` for `EXPERIENCE`) so a listing only matches when the same unit satisfies availability, capacity and price simultaneously.
+- Text search (`q`) combines PostgreSQL full-text search on `ListingTranslation.searchVector` (`simple` config across `en` and `pcm`) with `pg_trgm` similarity/word-similarity for typo tolerance.
+- Each result item has `{ id, slug, vertical, bookingMode, state, city, area, amenities, acceptsPoints, maxPointsPercent, ratingAvg, ratingCount, coverImageUrl, priceFromKobo, translation: { locale, name, description, isFallback }, partner: { id, businessName }, details }`.
+
+`POST /v1/search/ai` takes `{ query, lang? }` (`.strict()`) and returns `{ data: { interpretedFilters, results, nextCursor } }`:
+
+- Sends `query`, `locale` and `todayInLagos(clock.now())` to OpenAI with a strict JSON schema (`search_filters`).
+- Validates the raw model output with zod (`.strict()`), rejects negative prices or hostile SQL/control tokens with `503 AI_SEARCH_UNAVAILABLE` (`details.reason = "invalid_model_output"` or `"provider_error"`), drops unknown states/cities against `LocationsService` (`null`), and clamps numbers (`guests` `1..50`, `rooms` `1..20`, `minPriceKobo`/`maxPriceKobo` `0..5_000_000_000`).
+- Caches `interpretedFilters` by normalized `(today, query)` for 10 minutes (`clock.now()`), rate-limits per IP and per user (`429 RATE_LIMITED`, `details.reason = "ai_search_rate_limited"`), and enforces a per-user daily cap in `Africa/Lagos` (`429 RATE_LIMITED`, `details.reason = "ai_search_daily_cap_exceeded"`).
+
 ## Auth and profile
 
 | Method and path | Role | Purpose |

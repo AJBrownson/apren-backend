@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { describe, it } from 'vitest';
 import { prisma } from '../../src/lib/prisma.js';
+import type { FakeOpenAI } from '../providers/openai/openai.fake.js';
 import {
   addPartnerStaff,
   admin,
@@ -141,7 +142,28 @@ describe('role matrix', () => {
       startsAt: '2026-12-20T14:00:00.000Z',
     });
 
+    const fakeOpenAi = ctx.providers.openai as FakeOpenAI;
+    fakeOpenAi.reset();
+    fakeOpenAi.queueSearchResult({
+      vertical: 'STAY',
+      state: 'Lagos',
+      city: 'Ikeja',
+    });
+
     const cases: readonly RoleMatrixCase[] = [
+      {
+        name: 'GET /v1/listings',
+        method: 'get',
+        path: '/v1/listings?state=Lagos',
+        expected: { none: 200, guest: 200, partner: 200, admin: 200 },
+      },
+      {
+        name: 'POST /v1/search/ai',
+        method: 'post',
+        path: '/v1/search/ai',
+        body: { query: 'Hotels in Ikeja Lagos' },
+        expected: { none: 200, guest: 200, partner: 200, admin: 200 },
+      },
       {
         name: 'POST /v1/auth/bootstrap',
         method: 'post',

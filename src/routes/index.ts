@@ -18,6 +18,10 @@ import {
   createPartnerRegistrationRouter,
   createPartnerRouter,
 } from '../modules/partners/partners.routes.js';
+import {
+  createAiSearchRouter,
+  createListingsSearchRouter,
+} from '../modules/search/search.routes.js';
 import { createSettingsRouter } from '../modules/settings/settings.routes.js';
 import type { ActorService } from '../modules/auth/actor.service.js';
 import type { PartnersService } from '../modules/partners/partners.service.js';
@@ -75,8 +79,10 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
   router.use('/partner/listings', createPartnerListingsRouter(phaseTwo));
   router.use('/partner', createPartnerInventoryRouter(phaseTwo));
   router.use('/partner', createPartnerRouter(phaseTwo));
+  router.use('/listings', createListingsSearchRouter({ search: services.search }));
   router.use('/listings', createPublicInventoryRouter({ inventory: services.inventory }));
   router.use('/listings', createPublicListingsRouter({ listings: services.listings }));
+  router.use('/search', createAiSearchRouter({ search: services.search, verifier }));
   router.use('/locations', createLocationsRouter(phaseTwo));
   router.use('/admin/partners', createAdminPartnersRouter(phaseTwo));
   router.use('/admin/listings', createAdminListingsRouter(phaseTwo));

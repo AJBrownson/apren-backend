@@ -47,6 +47,27 @@ export function authenticateToken(deps: VerifyTokenDeps): RequestHandler {
   };
 }
 
+/**
+ * Optional token verification for public routes that apply per-user limits when
+ * signed in (e.g. `POST /v1/search/ai`). Requests without an Authorization header
+ * proceed anonymously; requests with one are verified.
+ */
+export function optionalAuthenticateToken(deps: VerifyTokenDeps): RequestHandler {
+  return async (req, _res, next) => {
+    try {
+      const header = req.header('authorization');
+      if (header === undefined || header.trim() === '') {
+        next();
+        return;
+      }
+      req.auth = await deps.verifier(bearerToken(req));
+      next();
+    } catch (error) {
+      next(error);
+    }
+  };
+}
+
 /** Verifies the token and resolves the actor from Guest, PartnerStaff or Admin. */
 export function authenticate(deps: AuthenticateDeps): RequestHandler {
   return async (req, _res, next) => {

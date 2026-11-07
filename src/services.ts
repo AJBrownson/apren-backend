@@ -10,6 +10,7 @@ import { ListingsService } from './modules/listings/listings.service.js';
 import { LocationsService } from './modules/locations/locations.service.js';
 import { PartnersService } from './modules/partners/partners.service.js';
 import { PointsService } from './modules/points/points.service.js';
+import { SearchService } from './modules/search/search.service.js';
 import { SettingsService } from './modules/settings/settings.service.js';
 
 /**
@@ -28,6 +29,7 @@ export interface Services {
   readonly locations: LocationsService;
   readonly listings: ListingsService;
   readonly inventory: InventoryService;
+  readonly search: SearchService;
 }
 
 export interface CreateServicesDeps {
@@ -56,6 +58,7 @@ export function createServices(deps: CreateServicesDeps): Services {
     deps.storageBucket,
   );
   const inventory = new InventoryService(deps.prisma, audit, deps.jobs);
+  const search = new SearchService(deps.prisma, deps.providers.openai, locations);
 
   return {
     audit,
@@ -68,5 +71,6 @@ export function createServices(deps: CreateServicesDeps): Services {
     locations,
     listings,
     inventory,
+    search,
   };
 }

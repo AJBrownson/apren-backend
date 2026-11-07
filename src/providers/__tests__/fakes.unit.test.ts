@@ -64,7 +64,7 @@ describe('FakePaystack refunds', () => {
   });
 });
 
-describe('FakeOpenAI translations', () => {
+describe('FakeOpenAI', () => {
   it('returns a scripted Pidgin draft and records the input', async () => {
     const openai = new FakeOpenAI();
     openai.queueTranslation({ name: 'Beta Stay', description: 'Fine place for rest' });
@@ -75,10 +75,29 @@ describe('FakeOpenAI translations', () => {
     expect(openai.translationInputs).toHaveLength(1);
   });
 
-  it('fails loudly when a translation was not scripted', async () => {
+  it('returns a scripted search result and records the input', async () => {
+    const openai = new FakeOpenAI();
+    openai.queueSearchResult({ vertical: 'STAY', state: 'Lagos' });
+
+    const parsed = await openai.parseSearchQuery({
+      query: 'hotel in Lagos',
+      locale: 'en',
+      today: '2026-12-18',
+    });
+
+    expect(parsed).toEqual({ vertical: 'STAY', state: 'Lagos' });
+    expect(openai.searchInputs).toHaveLength(1);
+    openai.reset();
+    expect(openai.searchInputs).toHaveLength(0);
+  });
+
+  it('fails loudly when a translation or search was not scripted', async () => {
     await expect(
       new FakeOpenAI().draftPidginTranslation({ name: 'x', description: 'y' }),
     ).rejects.toThrow(/no scripted translation/);
+    await expect(
+      new FakeOpenAI().parseSearchQuery({ query: 'x', locale: 'en', today: '2026-12-18' }),
+    ).rejects.toThrow(/no scripted search result/);
   });
 });
 

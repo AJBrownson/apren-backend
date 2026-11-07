@@ -27,7 +27,8 @@
     "db:local:stop": "tsx scripts/local-db.ts stop",
     "db:local:status": "tsx scripts/local-db.ts status",
     "admin:create": "tsx scripts/create-admin.ts",
-    "db:seed:locations": "tsx scripts/seed-locations.ts"
+    "db:seed:locations": "tsx scripts/seed-locations.ts",
+    "db:seed:search": "tsx scripts/seed-search.ts"
   },
   "dependencies": {
     "@prisma/adapter-pg": "7.10.1",

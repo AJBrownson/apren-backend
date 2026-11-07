@@ -74,6 +74,64 @@ export class LocationsService {
     }
   }
 
+  /**
+   * Resolves AI-parsed `state` and `city` against the maintained location list
+   * (ARCHITECTURE.md 10, TESTING.md 6). Unknown states or cities are dropped to
+   * `null` so untrusted location text never reaches search SQL.
+   */
+  async resolveKnownLocation(input: {
+    readonly state?: string | null | undefined;
+    readonly city?: string | null | undefined;
+  }): Promise<{ readonly state: string | null; readonly city: string | null }> {
+    const rawState = input.state?.trim() ?? '';
+    const rawCity = input.city?.trim() ?? '';
+    if (rawState === '' && rawCity === '') {
+      return { state: null, city: null };
+    }
+
+    const dbRows = await this.prisma.location.findMany({
+      select: { state: true, city: true },
+    });
+    const allRows = [...LOCATION_SEED, ...dbRows];
+
+    const stateMap = new Map<string, { canonical: string; cities: Map<string, string> }>();
+    const cityLookup = new Map<string, { state: string; city: string }>();
+
+    for (const row of allRows) {
+      const stateKey = row.state.toLowerCase();
+      let entry = stateMap.get(stateKey);
+      if (entry === undefined) {
+        entry = { canonical: row.state, cities: new Map() };
+        stateMap.set(stateKey, entry);
+      }
+      const cityKey = row.city.toLowerCase();
+      entry.cities.set(cityKey, row.city);
+      if (!cityLookup.has(cityKey)) {
+        cityLookup.set(cityKey, { state: row.state, city: row.city });
+      }
+    }
+
+    if (rawState !== '') {
+      const matchedState = stateMap.get(rawState.toLowerCase());
+      if (matchedState !== undefined) {
+        if (rawCity === '') {
+          return { state: matchedState.canonical, city: null };
+        }
+        const matchedCity = matchedState.cities.get(rawCity.toLowerCase()) ?? null;
+        return { state: matchedState.canonical, city: matchedCity };
+      }
+    }
+
+    if (rawCity !== '') {
+      const byCity = cityLookup.get(rawCity.toLowerCase());
+      if (byCity !== undefined && rawState === '') {
+        return { state: byCity.state, city: byCity.city };
+      }
+    }
+
+    return { state: null, city: null };
+  }
+
   async create(
     actor: AdminActor,
     input: CreateLocationInput,

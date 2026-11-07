@@ -52,7 +52,7 @@ Every external service is an interface in `src/providers/*`. The container picks
 
 ## 5. Factories (`test/factories`)
 
-`guest({ verified, points })`, `partner({ status, bankCode, paystackSubaccountCode, … })`, `partnerStaff({ staffRole, partnerStatus, isActive, partnerId })`, `addPartnerStaff(partner, { staffRole })`, `admin({ role, isActive })`, `setSettings(partial)`, `location({ state, city })`, `stayListing(options)`, `diningListing(options)` and `experienceListing(options)` exist. Later phases add `inventoryRange(...)` and `booking(...)`.
+`guest({ verified, points })`, `partner({ status, bankCode, paystackSubaccountCode, … })`, `partnerStaff({ staffRole, partnerStatus, isActive, partnerId })`, `addPartnerStaff(partner, { staffRole })`, `admin({ role, isActive })`, `setSettings(partial)`, `location({ state, city })`, `stayListing(options)`, `diningListing(options)`, `experienceListing(options)`, `roomType(options)`, `inventoryRange(options)`, `diningSlot(options)` and `experienceSession(options)` exist. Later phases add `booking(...)`.
 
 The listing factories write the listing, English translation, vertical details and optional translations/images directly, bypassing the service so a test can seed any status (including `APPROVED`, `SUSPENDED` or soft-deleted). Pass `translations: []` to create a listing without English for approval tests, and `isMachineTranslated` / `reviewedAt` on a `pcm` translation to set up the translation job cases.
 

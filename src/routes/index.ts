@@ -5,6 +5,9 @@ import { createAdminPartnersRouter } from '../modules/admin/partners.admin.route
 import { createAuthRouter } from '../modules/auth/auth.routes.js';
 import type { TokenVerifier } from '../modules/auth/auth.types.js';
 import { createMeRouter } from '../modules/guests/guest.routes.js';
+import { createPartnerInventoryRouter } from '../modules/inventory/inventory.partner.routes.js';
+import { createPublicInventoryRouter } from '../modules/inventory/inventory.public.routes.js';
+import type { InventoryService } from '../modules/inventory/inventory.service.js';
 import { createPartnerListingsRouter } from '../modules/listings/listings.partner.routes.js';
 import { createPublicListingsRouter } from '../modules/listings/listings.public.routes.js';
 import {
@@ -31,6 +34,7 @@ interface PhaseTwoDeps {
   readonly partners: PartnersService;
   readonly locations: LocationsService;
   readonly listings: ListingsService;
+  readonly inventory: InventoryService;
   readonly verifier: TokenVerifier;
 }
 
@@ -40,6 +44,7 @@ function phaseTwoDeps(deps: ApiRouterDeps): PhaseTwoDeps {
     partners: deps.services.partners,
     locations: deps.services.locations,
     listings: deps.services.listings,
+    inventory: deps.services.inventory,
     verifier: deps.verifier,
   };
 }
@@ -68,7 +73,9 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
   );
   router.use('/partners', createPartnerRegistrationRouter(phaseTwo));
   router.use('/partner/listings', createPartnerListingsRouter(phaseTwo));
+  router.use('/partner', createPartnerInventoryRouter(phaseTwo));
   router.use('/partner', createPartnerRouter(phaseTwo));
+  router.use('/listings', createPublicInventoryRouter({ inventory: services.inventory }));
   router.use('/listings', createPublicListingsRouter({ listings: services.listings }));
   router.use('/locations', createLocationsRouter(phaseTwo));
   router.use('/admin/partners', createAdminPartnersRouter(phaseTwo));

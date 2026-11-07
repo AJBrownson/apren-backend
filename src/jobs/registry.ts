@@ -1,7 +1,10 @@
 import type { PgBoss } from 'pg-boss';
+import { LAGOS_TIME_ZONE } from '../lib/time.js';
 
 export interface JobDefinition {
   readonly name: string;
+  /** Cron expression in Africa/Lagos when this job runs on a schedule. */
+  readonly schedule?: string;
   /** Jobs are idempotent and safe to run twice (ARCHITECTURE.md 11). */
   readonly handler: (data: unknown) => Promise<void>;
 }
@@ -24,6 +27,9 @@ export async function registerDefinitions(
         await definition.handler(job.data);
       }
     });
+    if (definition.schedule !== undefined && typeof boss.schedule === 'function') {
+      await boss.schedule(definition.name, definition.schedule, {}, { tz: LAGOS_TIME_ZONE });
+    }
     registered.push(definition.name);
   }
 

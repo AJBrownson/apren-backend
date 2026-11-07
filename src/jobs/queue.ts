@@ -4,6 +4,7 @@ import { logger } from '../lib/logger.js';
 /** Jobs the API may enqueue. Payloads are validated again by the worker handler. */
 export interface JobPayloads {
   'translate-listing': { readonly listingId: string };
+  'extend-inventory': { readonly roomTypeId?: string };
 }
 
 export type JobName = keyof JobPayloads;

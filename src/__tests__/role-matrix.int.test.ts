@@ -5,9 +5,13 @@ import {
   addPartnerStaff,
   admin,
   diningListing,
+  diningSlot,
+  experienceListing,
+  experienceSession,
   guest,
   partner,
   partnerStaff,
+  roomType,
   stayListing,
 } from '../../test/factories/index.js';
 import { createTestContext } from '../../test/helpers/app.js';
@@ -107,6 +111,34 @@ describe('role matrix', () => {
     const suspendListing = await diningListing({
       partner: sharedPartner.partner,
       status: 'APPROVED',
+    });
+
+    // Inventory targets for Phase 4 routes.
+    const matrixRoomType = await roomType({ listing: publicListing });
+    const matrixRoomTypeToDelete = await roomType({ listing: publicListing });
+    const matrixDiningListing = await diningListing({
+      partner: sharedPartner.partner,
+      status: 'APPROVED',
+    });
+    const matrixDiningSlot = await diningSlot({
+      listing: matrixDiningListing,
+      startsAt: '2026-12-20T18:00:00.000Z',
+    });
+    const matrixDiningSlotToDelete = await diningSlot({
+      listing: matrixDiningListing,
+      startsAt: '2026-12-20T20:00:00.000Z',
+    });
+    const matrixExperienceListing = await experienceListing({
+      partner: sharedPartner.partner,
+      status: 'APPROVED',
+    });
+    const matrixExperienceSession = await experienceSession({
+      listing: matrixExperienceListing,
+      startsAt: '2026-12-20T09:00:00.000Z',
+    });
+    const matrixExperienceSessionToDelete = await experienceSession({
+      listing: matrixExperienceListing,
+      startsAt: '2026-12-20T14:00:00.000Z',
     });
 
     const cases: readonly RoleMatrixCase[] = [
@@ -252,6 +284,119 @@ describe('role matrix', () => {
         method: 'get',
         path: `/v1/listings/${publicListing.slug}`,
         expected: { none: 200, guest: 200, partner: 200, admin: 200 },
+      },
+      {
+        name: 'GET /v1/listings/:id/availability',
+        method: 'get',
+        path: `/v1/listings/${publicListing.id}/availability?roomTypeId=${matrixRoomType.id}&from=2026-12-20&to=2026-12-22`,
+        expected: { none: 200, guest: 200, partner: 200, admin: 200 },
+      },
+      {
+        name: 'GET /v1/partner/listings/:id/room-types',
+        method: 'get',
+        path: `/v1/partner/listings/${publicListing.id}/room-types`,
+        expected: { none: 401, guest: 403, partner: 200, admin: 403 },
+      },
+      {
+        name: 'POST /v1/partner/listings/:id/room-types',
+        method: 'post',
+        path: `/v1/partner/listings/${publicListing.id}/room-types`,
+        body: {
+          name: 'Matrix Room Type',
+          maxGuests: 2,
+          totalUnits: 4,
+          basePriceKobo: 4_500_000,
+        },
+        expected: { none: 401, guest: 403, partner: 201, admin: 403 },
+      },
+      {
+        name: 'PATCH /v1/partner/listings/:id/room-types/:rtId',
+        method: 'patch',
+        path: `/v1/partner/listings/${publicListing.id}/room-types/${matrixRoomType.id}`,
+        body: { maxGuests: 3 },
+        expected: { none: 401, guest: 403, partner: 200, admin: 403 },
+      },
+      {
+        name: 'DELETE /v1/partner/listings/:id/room-types/:rtId',
+        method: 'delete',
+        path: `/v1/partner/listings/${publicListing.id}/room-types/${matrixRoomTypeToDelete.id}`,
+        expected: { none: 401, guest: 403, partner: 204, admin: 403 },
+      },
+      {
+        name: 'PUT /v1/partner/room-types/:rtId/inventory',
+        method: 'put',
+        path: `/v1/partner/room-types/${matrixRoomType.id}/inventory`,
+        body: {
+          from: '2026-12-20',
+          to: '2026-12-22',
+          priceKobo: 5_000_000,
+        },
+        expected: { none: 401, guest: 403, partner: 200, admin: 403 },
+      },
+      {
+        name: 'GET /v1/partner/listings/:id/calendar',
+        method: 'get',
+        path: `/v1/partner/listings/${publicListing.id}/calendar?from=2026-12-20&to=2026-12-22`,
+        expected: { none: 401, guest: 403, partner: 200, admin: 403 },
+      },
+      {
+        name: 'GET /v1/partner/listings/:id/dining-slots',
+        method: 'get',
+        path: `/v1/partner/listings/${matrixDiningListing.id}/dining-slots`,
+        expected: { none: 401, guest: 403, partner: 200, admin: 403 },
+      },
+      {
+        name: 'POST /v1/partner/listings/:id/dining-slots',
+        method: 'post',
+        path: `/v1/partner/listings/${matrixDiningListing.id}/dining-slots`,
+        body: {
+          startsAt: '2026-12-21T18:00:00.000Z',
+          capacity: 16,
+        },
+        expected: { none: 401, guest: 403, partner: 201, admin: 403 },
+      },
+      {
+        name: 'PATCH /v1/partner/listings/:id/dining-slots/:slotId',
+        method: 'patch',
+        path: `/v1/partner/listings/${matrixDiningListing.id}/dining-slots/${matrixDiningSlot.id}`,
+        body: { capacity: 24 },
+        expected: { none: 401, guest: 403, partner: 200, admin: 403 },
+      },
+      {
+        name: 'DELETE /v1/partner/listings/:id/dining-slots/:slotId',
+        method: 'delete',
+        path: `/v1/partner/listings/${matrixDiningListing.id}/dining-slots/${matrixDiningSlotToDelete.id}`,
+        expected: { none: 401, guest: 403, partner: 204, admin: 403 },
+      },
+      {
+        name: 'GET /v1/partner/listings/:id/sessions',
+        method: 'get',
+        path: `/v1/partner/listings/${matrixExperienceListing.id}/sessions`,
+        expected: { none: 401, guest: 403, partner: 200, admin: 403 },
+      },
+      {
+        name: 'POST /v1/partner/listings/:id/sessions',
+        method: 'post',
+        path: `/v1/partner/listings/${matrixExperienceListing.id}/sessions`,
+        body: {
+          startsAt: '2026-12-21T09:00:00.000Z',
+          capacity: 10,
+          priceKobo: 2_500_000,
+        },
+        expected: { none: 401, guest: 403, partner: 201, admin: 403 },
+      },
+      {
+        name: 'PATCH /v1/partner/listings/:id/sessions/:sessionId',
+        method: 'patch',
+        path: `/v1/partner/listings/${matrixExperienceListing.id}/sessions/${matrixExperienceSession.id}`,
+        body: { capacity: 16 },
+        expected: { none: 401, guest: 403, partner: 200, admin: 403 },
+      },
+      {
+        name: 'DELETE /v1/partner/listings/:id/sessions/:sessionId',
+        method: 'delete',
+        path: `/v1/partner/listings/${matrixExperienceListing.id}/sessions/${matrixExperienceSessionToDelete.id}`,
+        expected: { none: 401, guest: 403, partner: 204, admin: 403 },
       },
       {
         name: 'GET /v1/admin/listings',

@@ -2,16 +2,20 @@ import { randomUUID } from 'node:crypto';
 import type {
   Admin,
   AdminRole,
+  DiningSlot,
+  ExperienceSession,
   Guest,
   ListingStatus,
   Partner,
   PartnerStaff,
   PartnerStatus,
   Prisma,
+  RoomInventory,
   StaffRole,
   Vertical,
 } from '../../src/generated/prisma/client.js';
 import { prisma } from '../../src/lib/prisma.js';
+import { stayDatesInclusive } from '../../src/lib/time.js';
 import type { SettingKey } from '../../src/modules/settings/settings.registry.js';
 import { generateListingSlug } from '../../src/modules/listings/listing-slug.js';
 import { testActor, type TestActor } from '../helpers/auth.js';
@@ -413,3 +417,209 @@ export async function experienceListing(
     },
   });
 }
+
+export interface RoomTypeTranslationFixture {
+  readonly locale: 'en' | 'pcm';
+  readonly name: string;
+  readonly description?: string | null;
+}
+
+export interface RoomTypeFactoryOptions {
+  readonly listing?: { readonly id: string };
+  readonly listingId?: string;
+  readonly name?: string;
+  readonly description?: string | null;
+  readonly maxGuests?: number;
+  readonly totalUnits?: number;
+  readonly basePriceKobo?: bigint | number;
+  readonly isActive?: boolean;
+  readonly translations?: readonly RoomTypeTranslationFixture[];
+}
+
+const roomTypeFixtureInclude = {
+  translations: true,
+} satisfies Prisma.RoomTypeInclude;
+
+export type RoomTypeFixture = Prisma.RoomTypeGetPayload<{
+  include: typeof roomTypeFixtureInclude;
+}>;
+
+export async function roomType(
+  options: RoomTypeFactoryOptions = {},
+): Promise<RoomTypeFixture> {
+  const listingId =
+    options.listing?.id ?? options.listingId ?? (await stayListing()).id;
+  const name = options.name ?? 'Deluxe Room';
+  const translations =
+    options.translations ?? [
+      {
+        locale: 'en' as const,
+        name,
+        description: options.description ?? 'A quiet room with a king bed.',
+      },
+    ];
+  const basePriceKobo =
+    options.basePriceKobo === undefined ? 4_500_000n : BigInt(options.basePriceKobo);
+
+  return prisma.roomType.create({
+    data: {
+      listingId,
+      maxGuests: options.maxGuests ?? 2,
+      totalUnits: options.totalUnits ?? 5,
+      basePriceKobo,
+      isActive: options.isActive ?? true,
+      translations: {
+        create: translations.map((translation) => ({
+          locale: translation.locale,
+          name: translation.name,
+          description: translation.description ?? null,
+        })),
+      },
+    },
+    include: roomTypeFixtureInclude,
+  });
+}
+
+export interface InventoryRangeOptions {
+  readonly roomType?: {
+    readonly id: string;
+    readonly totalUnits: number;
+    readonly basePriceKobo: bigint;
+  };
+  readonly roomTypeId?: string;
+  readonly from: string;
+  readonly to: string;
+  readonly totalUnits?: number;
+  readonly bookedUnits?: number;
+  readonly priceKobo?: bigint | number;
+  readonly closed?: boolean;
+}
+
+/**
+ * Seeds `RoomInventory` rows for every calendar date in `[from, to]` (inclusive).
+ */
+export async function inventoryRange(
+  options: InventoryRangeOptions,
+): Promise<RoomInventory[]> {
+  const targetRoomType =
+    options.roomType ??
+    (options.roomTypeId !== undefined
+      ? await prisma.roomType.findUniqueOrThrow({ where: { id: options.roomTypeId } })
+      : await roomType());
+
+  const dates = stayDatesInclusive(options.from, options.to);
+  const totalUnits = options.totalUnits ?? targetRoomType.totalUnits;
+  const bookedUnits = options.bookedUnits ?? 0;
+  const priceKobo =
+    options.priceKobo === undefined
+      ? targetRoomType.basePriceKobo
+      : BigInt(options.priceKobo);
+  const closed = options.closed ?? false;
+
+  const rows: RoomInventory[] = [];
+  for (const date of dates) {
+    const row = await prisma.roomInventory.upsert({
+      where: {
+        roomTypeId_date: {
+          roomTypeId: targetRoomType.id,
+          date,
+        },
+      },
+      create: {
+        roomTypeId: targetRoomType.id,
+        date,
+        totalUnits,
+        bookedUnits,
+        priceKobo,
+        closed,
+      },
+      update: {
+        totalUnits,
+        bookedUnits,
+        priceKobo,
+        closed,
+      },
+    });
+    rows.push(row);
+  }
+  return rows;
+}
+
+export interface DiningSlotFactoryOptions {
+  readonly listing?: { readonly id: string };
+  readonly listingId?: string;
+  readonly startsAt?: Date | string;
+  readonly durationMins?: number;
+  readonly capacity?: number;
+  readonly bookedCovers?: number;
+  readonly closed?: boolean;
+}
+
+export async function diningSlot(
+  options: DiningSlotFactoryOptions = {},
+): Promise<DiningSlot> {
+  const listingId =
+    options.listing?.id ?? options.listingId ?? (await diningListing()).id;
+  const startsAt =
+    options.startsAt === undefined
+      ? new Date('2026-12-20T18:00:00.000Z')
+      : typeof options.startsAt === 'string'
+        ? new Date(options.startsAt)
+        : options.startsAt;
+
+  return prisma.diningSlot.create({
+    data: {
+      listingId,
+      startsAt,
+      durationMins: options.durationMins ?? 90,
+      capacity: options.capacity ?? 20,
+      bookedCovers: options.bookedCovers ?? 0,
+      closed: options.closed ?? false,
+    },
+  });
+}
+
+export interface ExperienceSessionFactoryOptions {
+  readonly listing?: { readonly id: string };
+  readonly listingId?: string;
+  readonly startsAt?: Date | string;
+  readonly endsAt?: Date | string;
+  readonly capacity?: number;
+  readonly bookedSeats?: number;
+  readonly priceKobo?: bigint | number;
+  readonly closed?: boolean;
+}
+
+export async function experienceSession(
+  options: ExperienceSessionFactoryOptions = {},
+): Promise<ExperienceSession> {
+  const listingId =
+    options.listing?.id ?? options.listingId ?? (await experienceListing()).id;
+  const startsAt =
+    options.startsAt === undefined
+      ? new Date('2026-12-20T09:00:00.000Z')
+      : typeof options.startsAt === 'string'
+        ? new Date(options.startsAt)
+        : options.startsAt;
+  const endsAt =
+    options.endsAt === undefined
+      ? new Date(startsAt.getTime() + 120 * 60_000)
+      : typeof options.endsAt === 'string'
+        ? new Date(options.endsAt)
+        : options.endsAt;
+  const priceKobo =
+    options.priceKobo === undefined ? 2_500_000n : BigInt(options.priceKobo);
+
+  return prisma.experienceSession.create({
+    data: {
+      listingId,
+      startsAt,
+      endsAt,
+      capacity: options.capacity ?? 12,
+      bookedSeats: options.bookedSeats ?? 0,
+      priceKobo,
+      closed: options.closed ?? false,
+    },
+  });
+}
+

@@ -242,6 +242,35 @@ Errors: `400 VALIDATION_ERROR` (`image_path_invalid`), `404 NOT_FOUND` (`image_n
 | GET/POST `/v1/partner/listings/:id/dining-slots`, PATCH/DELETE `.../dining-slots/:slotId` | Dining slots |
 | GET/POST `/v1/partner/listings/:id/sessions`, PATCH/DELETE `.../sessions/:sessionId` | Experience sessions |
 
+#### Inventory details
+
+Room-type, bulk-inventory, dining-slot and experience-session endpoints require partner role `OWNER` or `MANAGER`; `FRONT_DESK` gets `403 FORBIDDEN` (`wrong_staff_role`). `GET /v1/partner/listings/:id/calendar` is open to all active staff roles (`OWNER`, `MANAGER`, `FRONT_DESK`). Using an inventory route for the wrong vertical returns `400 VALIDATION_ERROR` (`vertical_mismatch`). Any write on a `SUSPENDED` listing returns `409 CONFLICT` (`listing_suspended`).
+
+- Room types (`STAY` only):
+  - `GET /v1/partner/listings/:id/room-types` returns active room types (`?includeInactive=true` includes soft-deleted ones) with `{ id, listingId, name, description, maxGuests, totalUnits, basePriceKobo, isActive, createdAt, translations: { en, pcm } }`.
+  - `POST /v1/partner/listings/:id/room-types` takes `{ name, description?, maxGuests, totalUnits, basePriceKobo, translations?: { pcm?: { name, description? } } }`, creates the room type with its English (and optional Pidgin) translation, enqueues `extend-inventory` (`{ roomTypeId }`), audits `inventory.room_type_created` and returns `201`.
+  - `PATCH /v1/partner/listings/:id/room-types/:rtId` updates `name?`, `description?`, `maxGuests?`, `totalUnits?`, `basePriceKobo?` and/or `translations?: { en?, pcm? }` (`inventory.room_type_updated`).
+  - `DELETE /v1/partner/listings/:id/room-types/:rtId` soft-deletes (`isActive = false`), audits `inventory.room_type_deleted` and returns `204`.
+- Bulk stay inventory:
+  - `PUT /v1/partner/room-types/:rtId/inventory` takes `{ from, to, totalUnits?, priceKobo?, closed? }` (`YYYY-MM-DD`, inclusive `[from, to]`, up to 366 days, at least one override field). Missing dates in the range are created from the room type defaults plus the supplied overrides; existing dates keep any field not sent in the request and keep `bookedUnits`. Lowering `totalUnits` below any date's `bookedUnits` returns `409 CONFLICT` (`total_units_below_booked`). Audits `inventory.room_inventory_updated` and returns `{ data: { roomTypeId, from, to, daysUpdated, days } }`.
+- Dining slots (`DINING` only):
+  - `GET /v1/partner/listings/:id/dining-slots?from=&to=` filters by optional `YYYY-MM-DD` bounds in `Africa/Lagos`.
+  - `POST` takes `{ startsAt, durationMins?: 90, capacity, closed?: false }` and returns `201` (`inventory.dining_slot_created`). A duplicate `(listingId, startsAt)` is `409 CONFLICT` (`duplicate_slot`).
+  - `PATCH .../dining-slots/:slotId` updates `startsAt?`, `durationMins?`, `capacity?`, `closed?` (`inventory.dining_slot_updated`); setting `capacity < bookedCovers` returns `409 CONFLICT` (`capacity_below_booked`).
+  - `DELETE .../dining-slots/:slotId` returns `204` (`inventory.dining_slot_deleted`), or `409 CONFLICT` (`slot_has_bookings`) when covers are booked or a booking item references the slot.
+- Experience sessions (`EXPERIENCE` only):
+  - `GET /v1/partner/listings/:id/sessions?from=&to=` filters by optional `YYYY-MM-DD` bounds in `Africa/Lagos`.
+  - `POST` takes `{ startsAt, endsAt?, capacity, priceKobo, closed?: false }` (`endsAt` defaults to `startsAt + listing.experienceDetails.durationMins`), audits `inventory.session_created` and returns `201`. Duplicate `(listingId, startsAt)` is `409 CONFLICT` (`duplicate_session`).
+  - `PATCH .../sessions/:sessionId` updates `startsAt?`, `endsAt?`, `capacity?`, `priceKobo?`, `closed?` (`inventory.session_updated`); `endsAt <= startsAt` is `400 VALIDATION_ERROR` (`invalid_time_range`) and `capacity < bookedSeats` is `409 CONFLICT` (`capacity_below_booked`).
+  - `DELETE .../sessions/:sessionId` returns `204` (`inventory.session_deleted`), or `409 CONFLICT` (`session_has_bookings`) when seats are booked or a booking item references the session.
+- Partner calendar:
+  - `GET /v1/partner/listings/:id/calendar?from=YYYY-MM-DD&to=YYYY-MM-DD` returns `{ data: { listingId, vertical, from, to, roomTypes, diningSlots, sessions, bookings } }`, joining materialized inventory in `[from, to]` with non-cancelled/non-expired/non-declined bookings overlapping the window.
+- Public availability:
+  - `GET /v1/listings/:id/availability` is public and requires the listing to be `APPROVED` (not soft-deleted) under a `VERIFIED` partner (`404 NOT_FOUND` `listing_not_found` otherwise).
+  - `STAY`: requires `roomTypeId`, `from`, `to` (`400 VALIDATION_ERROR` `missing_stay_availability_params` when omitted) and returns `{ listingId, vertical: "STAY", roomTypeId, roomType, from, to, dates }` with localized room-type text (`en` / `pcm` with fallback to `en`) and per-date `totalUnits`, `bookedUnits`, `availableUnits`, `priceKobo`, `closed` and `available`.
+  - `DINING`: requires `date` (`YYYY-MM-DD` in `Africa/Lagos`, `missing_dining_availability_params` when omitted) and returns `{ listingId, vertical: "DINING", date, slots }`.
+  - `EXPERIENCE`: requires `from`, `to` (`YYYY-MM-DD` in `Africa/Lagos`, `missing_experience_availability_params` when omitted) and returns `{ listingId, vertical: "EXPERIENCE", from, to, sessions }`.
+
 ### Bookings (PMS)
 
 | Method and path | Purpose |

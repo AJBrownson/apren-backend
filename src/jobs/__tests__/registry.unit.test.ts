@@ -7,27 +7,53 @@ interface RegisteredWorker {
   readonly handler: (jobs: Array<{ data: unknown }>) => Promise<void>;
 }
 
-function stubBoss(): { boss: PgBoss; workers: RegisteredWorker[] } {
+interface RegisteredSchedule {
+  readonly name: string;
+  readonly cron: string;
+  readonly options: { readonly tz?: string };
+}
+
+function stubBoss(): {
+  boss: PgBoss;
+  workers: RegisteredWorker[];
+  schedules: RegisteredSchedule[];
+} {
   const workers: RegisteredWorker[] = [];
+  const schedules: RegisteredSchedule[] = [];
   const boss = {
     work: (name: string, handler: RegisteredWorker['handler']) => {
       workers.push({ name, handler });
       return Promise.resolve('worker-1');
     },
+    schedule: (
+      name: string,
+      cron: string,
+      _data: unknown,
+      options: { readonly tz?: string },
+    ) => {
+      schedules.push({ name, cron, options });
+      return Promise.resolve();
+    },
   } as unknown as PgBoss;
 
-  return { boss, workers };
+  return { boss, workers, schedules };
 }
 
 describe('job registry', () => {
   it('registers every definition and dispatches each job payload to its handler', async () => {
-    const { boss, workers } = stubBoss();
+    const { boss, workers, schedules } = stubBoss();
     const handler = vi.fn(() => Promise.resolve());
 
-    const names = await registerDefinitions(boss, [{ name: 'send.booking.email', handler }]);
+    const names = await registerDefinitions(boss, [
+      { name: 'send.booking.email', handler },
+      { name: 'extend-inventory', schedule: '0 2 * * *', handler },
+    ]);
 
-    expect(names).toEqual(['send.booking.email']);
-    expect(workers).toHaveLength(1);
+    expect(names).toEqual(['send.booking.email', 'extend-inventory']);
+    expect(workers).toHaveLength(2);
+    expect(schedules).toEqual([
+      { name: 'extend-inventory', cron: '0 2 * * *', options: { tz: 'Africa/Lagos' } },
+    ]);
 
     await workers[0]!.handler([{ data: { to: 'a@example.com' } }, { data: { to: 'b@example.com' } }]);
 

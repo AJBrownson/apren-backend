@@ -5,6 +5,7 @@ import { AdminService } from './modules/admin/admin.service.js';
 import { AuditService } from './modules/admin/audit.service.js';
 import { ActorService } from './modules/auth/actor.service.js';
 import { GuestService } from './modules/guests/guest.service.js';
+import { InventoryService } from './modules/inventory/inventory.service.js';
 import { ListingsService } from './modules/listings/listings.service.js';
 import { LocationsService } from './modules/locations/locations.service.js';
 import { PartnersService } from './modules/partners/partners.service.js';
@@ -26,6 +27,7 @@ export interface Services {
   readonly partners: PartnersService;
   readonly locations: LocationsService;
   readonly listings: ListingsService;
+  readonly inventory: InventoryService;
 }
 
 export interface CreateServicesDeps {
@@ -53,6 +55,18 @@ export function createServices(deps: CreateServicesDeps): Services {
     deps.jobs,
     deps.storageBucket,
   );
+  const inventory = new InventoryService(deps.prisma, audit, deps.jobs);
 
-  return { audit, settings, points, guests, actors, admins, partners, locations, listings };
+  return {
+    audit,
+    settings,
+    points,
+    guests,
+    actors,
+    admins,
+    partners,
+    locations,
+    listings,
+    inventory,
+  };
 }

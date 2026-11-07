@@ -282,6 +282,8 @@ The API and worker use the same code but different entry points: `server.ts` sta
 
 `translate-listing` takes `{ listingId }`, reads the English row and the current Pidgin row, then upserts `(listingId, locale = pcm)` with `isMachineTranslated = true` and `reviewedAt = null`. It re-checks the Pidgin row inside the write transaction so a human or reviewed row written meanwhile always wins. The audit row is `listing.translation_drafted` with `actorType = SYSTEM` and the model name in `diff`.
 
+`extend-inventory` runs on cron `0 2 * * *` (`Africa/Lagos`) and is also enqueued with `{ roomTypeId }` when a partner creates a room type. It materializes 365 calendar days starting from `todayInLagos(clock.now())` for active room types on non-deleted `STAY` listings using `createMany({ skipDuplicates: true })`, so existing partner overrides (`totalUnits`, `priceKobo`, `closed`) and `bookedUnits` are never overwritten.
+
 ## 12. Notifications
 
 Chosen for cost: no SMS or WhatsApp in v1.

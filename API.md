@@ -32,7 +32,7 @@ Base path: `/v1`. JSON in and out. This is the contract the frontend and the par
 | GET `/health`, `/ready` | Liveness and readiness (no `/v1` prefix) |
 | GET `/v1/locations` | States and cities |
 | GET `/v1/listings` | Search. Query: `vertical`, `state`, `city`, `q`, `checkIn`, `checkOut`, `date`, `guests`, `rooms`, `minPriceKobo`, `maxPriceKobo`, `amenities`, `sort` (`relevance`, `price_asc`, `price_desc`, `rating`), `limit`, `cursor` |
-| GET `/v1/listings/:slug` | Listing detail with translations resolved, images, vertical details, room types |
+| GET `/v1/listings/:slug` | Listing detail with translations resolved, images and vertical details. Only APPROVED listings from VERIFIED partners |
 | GET `/v1/listings/:id/availability` | Stays: `roomTypeId`, `from`, `to`, returns per-date units and prices. Dining: `date`, returns slots. Experience: `from`, `to`, returns sessions |
 | POST `/v1/search/ai` | Body `{ query, lang? }`. Returns `{ interpretedFilters, results, nextCursor }`. Rate limited |
 | GET `/v1/listings/:id/reviews` | Public reviews |
@@ -173,11 +173,64 @@ Staff of a suspended business are blocked on every request with `403 FORBIDDEN` 
 |---|---|
 | GET `/v1/partner/listings`, POST `/v1/partner/listings` | List and create (DRAFT) |
 | GET/PATCH `/v1/partner/listings/:id` | Read and update. Updating an APPROVED listing's content sends it back to PENDING_REVIEW for text fields only |
+| DELETE `/v1/partner/listings/:id` | APPROVED archives; DRAFT/REJECTED/ARCHIVED soft deletes |
 | PUT `/v1/partner/listings/:id/translations/:locale` | Set name and description for a locale |
 | POST `/v1/partner/listings/:id/images/upload-url` | Signed upload URL for Supabase Storage |
-| POST/PATCH/DELETE `/v1/partner/listings/:id/images/:imageId` | Manage image records and order |
+| POST `/v1/partner/listings/:id/images` | Register an uploaded image |
+| PATCH/DELETE `/v1/partner/listings/:id/images/:imageId` | Manage image records and order |
 | POST `/v1/partner/listings/:id/submit` | Submit for review (triggers Pidgin draft job) |
 | PATCH `/v1/partner/listings/:id/points-settings` | `acceptsPoints`, `maxPointsPercent` |
+
+#### Listing details
+
+Listing routes require partner role `OWNER` or `MANAGER`; `FRONT_DESK` gets `403 FORBIDDEN` with `details.reason = "wrong_staff_role"`. A partner only sees its own rows; another partner's id is `404 NOT_FOUND` (`listing_not_found`).
+
+`GET /v1/partner/listings?status=&vertical=&limit=&cursor=` returns `{ "data": [...], "nextCursor": "..." }`, newest edit first. Each summary has `id`, `slug`, `vertical`, `status`, `name` (English), `state`, `city`, `coverImageUrl`, `rejectionReason` and `updatedAt`.
+
+`POST /v1/partner/listings` is a discriminated union on `vertical` (`.strict()`):
+
+```json
+{
+  "vertical": "STAY",
+  "name": "Ada Garden Suites",
+  "description": "A quiet garden stay a short drive from the airport.",
+  "state": "Lagos",
+  "city": "Ikeja",
+  "area": "Lekki",
+  "addressLine": "14 Garden Avenue",
+  "latitude": 6.6,
+  "longitude": 3.35,
+  "amenities": ["WiFi", "Pool"],
+  "bookingMode": "REQUEST",
+  "stayDetails": { "propertyType": "Hotel", "checkInTime": "14:00", "checkOutTime": "11:00", "starRating": 4 }
+}
+```
+
+- `DINING` takes `diningDetails`: `cuisine` (1–10 strings), `priceRange` (1–4, nullable), `maxPartySize` (default 8), `reservationPointsCost` (default 0).
+- `EXPERIENCE` takes `experienceDetails`: `category`, `durationMins` (15–10080), `meetingPoint` (nullable) and `minAge` (nullable).
+- `state` and `city` must be a pair from `GET /v1/locations`, or the response is `400 VALIDATION_ERROR` with `details.reason = "unknown_location"`. `latitude` and `longitude` are optional but must be sent together.
+- The server creates the row as `DRAFT` with an English translation, `maxPointsPercent` from the `defaultMaxPointsPercent` setting, and a public slug (readable words plus a random suffix). It records `listing.created`.
+- The response is the full listing shape: `id`, `slug`, `vertical`, `status`, `bookingMode`, address fields, `amenities`, `acceptsPoints`, `maxPointsPercent`, `coverImageUrl`, rating fields, `rejectionReason`, `reviewedAt`, `createdAt`, `updatedAt`, `translations: { en, pcm }`, ordered `images`, and `details` for the vertical.
+
+`PATCH /v1/partner/listings/:id` takes `state?`, `city?`, `area?`, `addressLine?`, `latitude?`, `longitude?`, `amenities?`, `bookingMode?` and the matching vertical details object. Vertical details for the wrong vertical are `400 VALIDATION_ERROR` (`vertical_details_mismatch`). Name and description live only in translations. Core, image and points changes stay live on an `APPROVED` listing; text changes go through the translation endpoint below. Every write on a `SUSPENDED` listing is `409 CONFLICT` (`listing_suspended`).
+
+`DELETE /v1/partner/listings/:id` returns `204`. `APPROVED` becomes `ARCHIVED` (still resubmittable, no soft delete, action `listing.archived`); `DRAFT`, `REJECTED` and `ARCHIVED` set `deletedAt` (`listing.deleted`); `PENDING_REVIEW` and `SUSPENDED` are `409 CONFLICT` (`invalid_status`).
+
+`PUT /v1/partner/listings/:id/translations/:locale` (`en` or `pcm`) takes `{ "name": "...", "description": "..." }` and stores human text (`isMachineTranslated = false`, `reviewedAt = null`). Changing the English text of an `APPROVED` listing moves it back to `PENDING_REVIEW` and enqueues `translate-listing`; changing only Pidgin leaves the listing live. The response is the translation row: `{ "data": { "name", "description", "isMachineTranslated", "reviewedAt" } }`.
+
+`POST /v1/partner/listings/:id/submit` moves `DRAFT`, `REJECTED` or `ARCHIVED` to `PENDING_REVIEW`, clears the rejection reason and enqueues `translate-listing`. Submitting a listing already `PENDING_REVIEW` is idempotent and enqueues again. `APPROVED` and `SUSPENDED` are `409 CONFLICT` (`invalid_status` or `listing_suspended`); a listing without English text is `409 CONFLICT` (`english_required`). The response is the full listing. Action: `listing.submitted`.
+
+`PATCH /v1/partner/listings/:id/points-settings` takes `{ "acceptsPoints": true, "maxPointsPercent"?: 25 }`. With `acceptsPoints = true` and no explicit cap, the server keeps the current cap or uses `defaultMaxPointsPercent`. Disabling points sets the cap to 0. Response: `{ "data": { "acceptsPoints", "maxPointsPercent" } }`. Action: `listing.points_settings_updated`.
+
+Images:
+
+1. `POST /v1/partner/listings/:id/images/upload-url` takes `{ "fileName": "pool.jpg", "contentType": "image/jpeg" }` (JPEG, PNG or WebP) and returns `{ "data": { "path", "signedUrl", "token", "publicUrl" } }`. The client `PUT`s the binary to `signedUrl`.
+2. `POST /v1/partner/listings/:id/images` takes `{ "path": "<the returned path>", "altText"?: "...", "sortOrder"?: 0 }`, verifies the path is under `listings/{listingId}/`, computes the public URL on the server and returns `201`. `sortOrder` defaults to one past the current maximum.
+3. `PATCH .../images/:imageId` takes `altText?` and/or `sortOrder?`; `DELETE .../images/:imageId` returns `204`. The cover is always the image with the lowest `(sortOrder, id)` and is recomputed on every add, reorder and delete.
+
+Errors: `400 VALIDATION_ERROR` (`image_path_invalid`), `404 NOT_FOUND` (`image_not_found`) and `503 SERVICE_UNAVAILABLE` (`storage_unavailable`). Image changes record `listing.image_added`, `listing.image_updated` and `listing.image_removed`, and never change the listing status.
+
+`GET /v1/listings/:slug` is public. It only returns an `APPROVED` listing from a `VERIFIED`, non-suspended partner that is not soft-deleted; every other case is `404 NOT_FOUND` (`listing_not_found`). It returns `id`, `slug`, `vertical`, `bookingMode`, address fields, `amenities`, `acceptsPoints`, `maxPointsPercent`, rating fields, `coverImageUrl`, ordered `images`, `details`, `partner: { id, businessName }`, and `translation: { locale, name, description, isFallback }`. `?lang=pcm` or `Accept-Language` selects Pidgin; when the Pidgin row is missing or blank the response falls back to English with `locale = "en"` and `isFallback = true`. Draft, pending, rejected, suspended and archived listings are never exposed, and the response does not include `status` or `rejectionReason`.
 
 ### Inventory
 
@@ -229,6 +282,10 @@ Staff of a suspended business are blocked on every request with `403 FORBIDDEN` 
 - Settings: `GET` returns `{ "data": { "key": "commissionBps", "value": 1500 } }`, and an unknown key is `404 NOT_FOUND`. `PUT` takes `{ "value": ... }`, validates it against the key's schema (`400 VALIDATION_ERROR` when invalid) and is restricted to admin role `SUPER`. Every write records `settings.updated` with the actor, before and after.
 - Partners: `GET /v1/admin/partners` filters with `status` and pages with `limit`/`cursor`; `GET /v1/admin/partners/:id` adds `staff`. `approve` returns `409 SUBACCOUNT_MISSING` when the partner has no saved subaccount, and `409 CONFLICT` (`invalid_status`) unless the partner is `PENDING_REVIEW` or `SUSPENDED`. `reject` takes `{ "reason": "..." }` and only moves `PENDING_REVIEW` to `REJECTED`; `suspend` takes a reason and only moves `VERIFIED` to `SUSPENDED`. Both store the reason in `rejectionReason`. The three actions record `partner.approved`, `partner.rejected` and `partner.suspended`. A rejected partner resubmits through its own profile or bank-details endpoint; a suspended partner can only be approved again by an admin.
 - Review actions (approve, reject, suspend) and location writes require admin role `SUPER` or `REVIEWER`; every admin may read. `FINANCE` and `SUPPORT` get `403 FORBIDDEN` with `details.reason = "wrong_admin_role"`.
+- Listings: `GET /v1/admin/listings?status=&vertical=&partnerId=&limit=&cursor=` returns summaries with the English name and `partner: { id, businessName, status, hasSubaccount }`. `GET /v1/admin/listings/:id` adds both translations, ordered images, vertical details, rating fields and the partner's `contactEmail`, `contactPhone` and `paystackSubaccountCode`.
+- `PUT /v1/admin/listings/:id/translations/:locale` takes `{ name, description }`, stamps `reviewedAt` and records `listing.translation_updated`. Changing the text sets `isMachineTranslated = false`; accepting the draft unchanged keeps the machine flag. The listing status is unchanged, so an admin can fix text before approving.
+- `POST /v1/admin/listings/:id/approve` accepts `PENDING_REVIEW` or `SUSPENDED` (reinstatement) and returns the updated detail. It checks, in order: English name and description present (`409 CONFLICT`, `english_required`), partner `VERIFIED` (`409 PARTNER_NOT_VERIFIED`), and for `STAY`/`EXPERIENCE` a saved Paystack subaccount (`409 SUBACCOUNT_MISSING`); `DINING` does not need one. Approval sets the listing and its English translation `reviewedAt` and clears `rejectionReason`. Action: `listing.approved`.
+- `POST /v1/admin/listings/:id/reject` takes `{ reason }` and only moves `PENDING_REVIEW` to `REJECTED`; `POST /v1/admin/listings/:id/suspend` takes `{ reason }` and only moves `APPROVED` to `SUSPENDED`. Both store the reason in `rejectionReason`, stamp `reviewedAt` and record `listing.rejected` / `listing.suspended`. Any other starting status is `409 CONFLICT` (`invalid_status`).
 - Locations: `GET /v1/admin/locations?state=` returns `{ "data": [{ "id": "…", "state": "Lagos", "city": "Ikeja" }] }`. `POST` takes `{ state, city }` and returns `201`; `PATCH /:id` takes `state?`, `city?`; `DELETE /:id` returns `204`. A duplicate pair is `409 CONFLICT` (`duplicate_location`), an unknown id is `404 NOT_FOUND` (`location_not_found`). Writes record `location.created`, `location.updated` and `location.deleted`.
 - Every admin mutation writes an `AuditLog` row (`actorType`, `actorId`, `action`, `entityType`, `entityId`, `diff`, `requestId`, `ip`). Action names follow `entity.verb`, for example `settings.updated`, `admin.created`, `partner.approved`, `listing.approved`.
 

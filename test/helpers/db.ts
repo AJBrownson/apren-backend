@@ -28,9 +28,8 @@ export async function truncateAllTables(): Promise<void> {
   if (tables.length === 0) {
     return;
   }
-  await prisma.$executeRawUnsafe(
-    `TRUNCATE TABLE ${tables.map(quoteTable).join(', ')} RESTART IDENTITY CASCADE`,
-  );
+  const sql = `TRUNCATE TABLE ${tables.map(quoteTable).join(', ')} RESTART IDENTITY CASCADE`;
+  await prisma.$executeRawUnsafe(sql);
 }
 
 export async function constraintExists(table: string, constraint: string): Promise<boolean> {

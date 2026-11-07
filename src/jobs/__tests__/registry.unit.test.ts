@@ -1,6 +1,6 @@
 import type { PgBoss } from 'pg-boss';
 import { describe, expect, it, vi } from 'vitest';
-import { jobDefinitions, registerDefinitions, registerJobs } from '../registry.js';
+import { registerDefinitions, registerJobs } from '../registry.js';
 
 interface RegisteredWorker {
   readonly name: string;
@@ -20,10 +20,6 @@ function stubBoss(): { boss: PgBoss; workers: RegisteredWorker[] } {
 }
 
 describe('job registry', () => {
-  it('starts empty, so the worker boots without jobs in Phase 0', () => {
-    expect(jobDefinitions).toEqual([]);
-  });
-
   it('registers every definition and dispatches each job payload to its handler', async () => {
     const { boss, workers } = stubBoss();
     const handler = vi.fn(() => Promise.resolve());
@@ -39,10 +35,10 @@ describe('job registry', () => {
     expect(handler).toHaveBeenCalledWith({ to: 'a@example.com' });
   });
 
-  it('registers nothing while the registry is empty', async () => {
+  it('registers nothing when the worker has no definitions', async () => {
     const { boss, workers } = stubBoss();
 
-    expect(await registerJobs(boss)).toEqual([]);
+    expect(await registerJobs(boss, [])).toEqual([]);
     expect(workers).toEqual([]);
   });
 });

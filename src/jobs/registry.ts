@@ -7,12 +7,11 @@ export interface JobDefinition {
 }
 
 /**
- * The job registry. One file per job lands in src/jobs and is added here; the
- * worker service registers whatever the list contains.
+ * The job registry. One file per job in src/jobs; the worker builds the list with
+ * its real dependencies and registers it here.
+ *
+ * Registers an explicit list so tests can exercise the wiring without pg-boss.
  */
-export const jobDefinitions: readonly JobDefinition[] = [];
-
-/** Registers an explicit list. Split out so tests can exercise the wiring. */
 export async function registerDefinitions(
   boss: PgBoss,
   definitions: readonly JobDefinition[],
@@ -31,6 +30,9 @@ export async function registerDefinitions(
   return registered;
 }
 
-export function registerJobs(boss: PgBoss): Promise<string[]> {
-  return registerDefinitions(boss, jobDefinitions);
+export function registerJobs(
+  boss: PgBoss,
+  definitions: readonly JobDefinition[],
+): Promise<string[]> {
+  return registerDefinitions(boss, definitions);
 }

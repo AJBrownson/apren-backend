@@ -1,11 +1,14 @@
+import { randomUUID } from 'node:crypto';
 import { describe, it } from 'vitest';
 import { prisma } from '../../src/lib/prisma.js';
 import {
   addPartnerStaff,
   admin,
+  diningListing,
   guest,
   partner,
   partnerStaff,
+  stayListing,
 } from '../../test/factories/index.js';
 import { createTestContext } from '../../test/helpers/app.js';
 import { expectRoleMatrix, type RoleMatrixCase } from '../../test/helpers/role-matrix.js';
@@ -45,6 +48,65 @@ describe('role matrix', () => {
 
     const location = await prisma.location.create({
       data: { state: 'Role Matrix State', city: 'Capital' },
+    });
+
+    // Listing targets. Each mutation gets its own row so the matrix can run the
+    // partner before the admin without one action invalidating the next.
+    const publicListing = await stayListing({
+      partner: sharedPartner.partner,
+      status: 'APPROVED',
+      slug: 'role-matrix-public-stay',
+      images: [{ url: 'https://cdn.test/role-matrix.jpg' }],
+    });
+    const listTarget = await stayListing({
+      partner: sharedPartner.partner,
+      status: 'DRAFT',
+    });
+    const translationTarget = await stayListing({
+      partner: sharedPartner.partner,
+      status: 'DRAFT',
+    });
+    const submitTarget = await stayListing({
+      partner: sharedPartner.partner,
+      status: 'DRAFT',
+    });
+    const pointsTarget = await stayListing({
+      partner: sharedPartner.partner,
+      status: 'DRAFT',
+    });
+    const imageTarget = await stayListing({
+      partner: sharedPartner.partner,
+      status: 'DRAFT',
+    });
+    const image = await prisma.listingImage.create({
+      data: { listingId: imageTarget.id, url: 'https://cdn.test/one.jpg', sortOrder: 0 },
+    });
+    const imageToDelete = await prisma.listingImage.create({
+      data: { listingId: imageTarget.id, url: 'https://cdn.test/two.jpg', sortOrder: 1 },
+    });
+    const deleteTargetListing = await stayListing({
+      partner: sharedPartner.partner,
+      status: 'DRAFT',
+    });
+    const adminDetailTarget = await stayListing({
+      partner: sharedPartner.partner,
+      status: 'PENDING_REVIEW',
+    });
+    const adminTranslationTarget = await stayListing({
+      partner: sharedPartner.partner,
+      status: 'PENDING_REVIEW',
+    });
+    const approveListing = await diningListing({
+      partner: sharedPartner.partner,
+      status: 'PENDING_REVIEW',
+    });
+    const rejectListing = await diningListing({
+      partner: sharedPartner.partner,
+      status: 'PENDING_REVIEW',
+    });
+    const suspendListing = await diningListing({
+      partner: sharedPartner.partner,
+      status: 'APPROVED',
     });
 
     const cases: readonly RoleMatrixCase[] = [
@@ -87,6 +149,151 @@ describe('role matrix', () => {
         path: '/v1/partners/register',
         body: { businessName: 'Role Matrix Partner', fullName: 'Role Matrix Owner' },
         expected: { none: 401, guest: 201, partner: 200, admin: 403 },
+      },
+      {
+        name: 'GET /v1/partner/listings',
+        method: 'get',
+        path: '/v1/partner/listings',
+        expected: { none: 401, guest: 403, partner: 200, admin: 403 },
+      },
+      {
+        name: 'POST /v1/partner/listings',
+        method: 'post',
+        path: '/v1/partner/listings',
+        body: {
+          vertical: 'STAY',
+          name: 'Role Matrix Listing',
+          description: 'A listing created by the role matrix test.',
+          state: location.state,
+          city: location.city,
+          addressLine: '1 Matrix Road',
+          stayDetails: {
+            propertyType: 'Hotel',
+            checkInTime: '14:00',
+            checkOutTime: '11:00',
+          },
+        },
+        expected: { none: 401, guest: 403, partner: 201, admin: 403 },
+      },
+      {
+        name: 'GET /v1/partner/listings/:id',
+        method: 'get',
+        path: `/v1/partner/listings/${listTarget.id}`,
+        expected: { none: 401, guest: 403, partner: 200, admin: 403 },
+      },
+      {
+        name: 'PATCH /v1/partner/listings/:id',
+        method: 'patch',
+        path: `/v1/partner/listings/${listTarget.id}`,
+        body: { amenities: ['WiFi'] },
+        expected: { none: 401, guest: 403, partner: 200, admin: 403 },
+      },
+      {
+        name: 'DELETE /v1/partner/listings/:id',
+        method: 'delete',
+        path: `/v1/partner/listings/${deleteTargetListing.id}`,
+        expected: { none: 401, guest: 403, partner: 204, admin: 403 },
+      },
+      {
+        name: 'PUT /v1/partner/listings/:id/translations/:locale',
+        method: 'put',
+        path: `/v1/partner/listings/${translationTarget.id}/translations/en`,
+        body: {
+          name: 'Role Matrix Rename',
+          description: 'A role matrix listing with updated English text.',
+        },
+        expected: { none: 401, guest: 403, partner: 200, admin: 403 },
+      },
+      {
+        name: 'POST /v1/partner/listings/:id/submit',
+        method: 'post',
+        path: `/v1/partner/listings/${submitTarget.id}/submit`,
+        expected: { none: 401, guest: 403, partner: 200, admin: 403 },
+      },
+      {
+        name: 'PATCH /v1/partner/listings/:id/points-settings',
+        method: 'patch',
+        path: `/v1/partner/listings/${pointsTarget.id}/points-settings`,
+        body: { acceptsPoints: true },
+        expected: { none: 401, guest: 403, partner: 200, admin: 403 },
+      },
+      {
+        name: 'POST /v1/partner/listings/:id/images/upload-url',
+        method: 'post',
+        path: `/v1/partner/listings/${imageTarget.id}/images/upload-url`,
+        body: { fileName: 'matrix.jpg', contentType: 'image/jpeg' },
+        expected: { none: 401, guest: 403, partner: 200, admin: 403 },
+      },
+      {
+        name: 'POST /v1/partner/listings/:id/images',
+        method: 'post',
+        path: `/v1/partner/listings/${imageTarget.id}/images`,
+        body: {
+          path: `listings/${imageTarget.id}/${randomUUID()}.jpg`,
+          altText: 'Matrix image',
+        },
+        expected: { none: 401, guest: 403, partner: 201, admin: 403 },
+      },
+      {
+        name: 'PATCH /v1/partner/listings/:id/images/:imageId',
+        method: 'patch',
+        path: `/v1/partner/listings/${imageTarget.id}/images/${image.id}`,
+        body: { altText: 'Updated by matrix' },
+        expected: { none: 401, guest: 403, partner: 200, admin: 403 },
+      },
+      {
+        name: 'DELETE /v1/partner/listings/:id/images/:imageId',
+        method: 'delete',
+        path: `/v1/partner/listings/${imageTarget.id}/images/${imageToDelete.id}`,
+        expected: { none: 401, guest: 403, partner: 204, admin: 403 },
+      },
+      {
+        name: 'GET /v1/listings/:slug',
+        method: 'get',
+        path: `/v1/listings/${publicListing.slug}`,
+        expected: { none: 200, guest: 200, partner: 200, admin: 200 },
+      },
+      {
+        name: 'GET /v1/admin/listings',
+        method: 'get',
+        path: '/v1/admin/listings',
+        expected: { none: 401, guest: 403, partner: 403, admin: 200 },
+      },
+      {
+        name: 'GET /v1/admin/listings/:id',
+        method: 'get',
+        path: `/v1/admin/listings/${adminDetailTarget.id}`,
+        expected: { none: 401, guest: 403, partner: 403, admin: 200 },
+      },
+      {
+        name: 'PUT /v1/admin/listings/:id/translations/:locale',
+        method: 'put',
+        path: `/v1/admin/listings/${adminTranslationTarget.id}/translations/pcm`,
+        body: {
+          name: 'Admin Pidgin',
+          description: 'Admin written Pidgin description for the matrix.',
+        },
+        expected: { none: 401, guest: 403, partner: 403, admin: 200 },
+      },
+      {
+        name: 'POST /v1/admin/listings/:id/approve',
+        method: 'post',
+        path: `/v1/admin/listings/${approveListing.id}/approve`,
+        expected: { none: 401, guest: 403, partner: 403, admin: 200 },
+      },
+      {
+        name: 'POST /v1/admin/listings/:id/reject',
+        method: 'post',
+        path: `/v1/admin/listings/${rejectListing.id}/reject`,
+        body: { reason: 'Role matrix rejection' },
+        expected: { none: 401, guest: 403, partner: 403, admin: 200 },
+      },
+      {
+        name: 'POST /v1/admin/listings/:id/suspend',
+        method: 'post',
+        path: `/v1/admin/listings/${suspendListing.id}/suspend`,
+        body: { reason: 'Role matrix suspension' },
+        expected: { none: 401, guest: 403, partner: 403, admin: 200 },
       },
       {
         name: 'GET /v1/partner/profile',
@@ -215,5 +422,5 @@ describe('role matrix', () => {
       partner: sharedPartner.actor,
       admin: adminActor,
     });
-  }, 120_000);
+  }, 240_000);
 });

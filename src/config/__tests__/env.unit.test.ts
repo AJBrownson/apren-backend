@@ -49,7 +49,7 @@ describe('parseEnv', () => {
   it('applies fake only values for the test environment', () => {
     const config = parseEnv({
       NODE_ENV: 'test',
-      DATABASE_URL: 'postgresql://user:pass@localhost:5432/seven_test_1',
+      DATABASE_URL: 'postgresql://user:pass@localhost:5432/seven_test',
     });
 
     expect(config.isTest).toBe(true);

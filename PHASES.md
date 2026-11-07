@@ -23,7 +23,7 @@ Phase 0. Set up the project.
 - AppError class, money helpers (BigInt kobo, API serialization), clock module, pagination helper.
 - Prisma set up with schema.prisma. Create the initial migration plus a second migration with the raw SQL at the bottom of schema.prisma.
 - /health and /ready.
-- Vitest, Supertest, Supabase Postgres for tests (no Docker), global test setup (per-worker databases), table truncation helper, and the CI workflow from TESTING.md.
+- Vitest, Supertest, local Postgres for tests (no Docker), global test setup (one test database), table truncation helper, and the CI workflow from TESTING.md.
 - Provider interfaces and fakes (Paystack, OpenAI, email, push, Supabase admin) as empty-but-typed shells to fill later.
 Done when: npm run typecheck, lint and test pass, migrations apply to a fresh database, a test asserts every public table has RLS enabled, /health and /ready work, CI is green.
 ```
@@ -47,10 +47,10 @@ Done when: all AC and PA-4/PA-5 tests pass and the role-matrix helper exists for
 ```
 Phase 2. Partners and admin review. Spec: PRD PA-1 to PA-3 (partner part), AC-2, AC-5, LS-5.
 - POST /v1/partners/register, partner profile, staff management with StaffRole rules.
-- POST /v1/partner/bank-details: call Paystack resolve-account through the provider, create (or re-point) the settlement subaccount while the full number is in hand, store bankCode, last 4 digits and account name only.
-- Admin: list partners, approve (requires the subaccount saved at bank-details time, then set VERIFIED), reject, suspend. All audited.
+- POST /v1/partner/bank-details: call Paystack resolve-account through the provider, store bankCode, last 4 digits and account name only.
+- Admin: list partners, approve (create Paystack subaccount via provider, set VERIFIED), reject, suspend. All audited.
 - Locations table, seed script for Nigerian states and major cities, GET /v1/locations, admin CRUD.
-Tests: ownership (partner A vs B), staff role limits, exactly one subaccount across bank saves and approval, full account number is never persisted, audit entries.
+Tests: ownership (partner A vs B), staff role limits, approval creates exactly one subaccount, full account number is never persisted, audit entries.
 Done when: a partner can register, add bank details, get approved with a subaccount code, and invite staff.
 ```
 

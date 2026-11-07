@@ -9,7 +9,7 @@ Goal: money, points and inventory are never wrong. Tests are written with the fe
 | Vitest | Runner, assertions, mocking, coverage (v8) |
 | Supertest | HTTP tests against the Express app (`createApp()` without `listen`) |
 | Real Postgres | All integration tests run against a real database, never a mock of Prisma |
-| Supabase Postgres | Test databases come from `TEST_DATABASE_URL` (no Docker in this repo) |
+| Local Postgres | Test database comes from `TEST_DATABASE_URL` (no Docker in this repo) |
 | Fake providers | In-memory fakes for Paystack, OpenAI, email, push, Supabase admin |
 | @faker-js/faker | Test data in factories |
 
@@ -20,7 +20,7 @@ Why a real database: the bugs that matter here (oversells, lost updates, double 
 | Level | Location | What it covers | Speed target |
 |---|---|---|---|
 | Unit | `src/**/__tests__/*.unit.test.ts` | Pure functions: money math, refund policy, state machine table, zod schemas, signature check | under 2s total |
-| Integration | `src/**/__tests__/*.int.test.ts` | Services and HTTP routes with real Postgres and fake providers | under 90s total |
+| Integration | `src/**/__tests__/*.int.test.ts` | Services and HTTP routes with real Postgres and fake providers | seconds to a couple of minutes; local Postgres |
 | Concurrency | `*.concurrency.test.ts` (part of integration) | Parallel bookings, parallel webhooks, parallel job runs | included above |
 | Contract | `test/contract/` | Response shapes match API.md (zod schemas shared with the app) | included above |
 | Smoke (post deploy) | `test/smoke/` | `/health`, `/ready`, one read endpoint against staging | manual or CI on deploy |
@@ -29,28 +29,32 @@ Scripts: `npm test` (all), `npm run test:unit`, `npm run test:int`, `npm run tes
 
 ## 3. Database strategy
 
-- Tests run against a real Supabase Postgres database from `TEST_DATABASE_URL` (no Docker in this repo).
-- `globalSetup` creates one database per Vitest worker (`seven_test_<workerId>`), resets its `public` schema and applies every migration with `src/database/migrate.ts` (the same runner `npm run db:deploy` uses, so the raw SQL migrations — checks, RLS, tsvector — run too). The runner writes Prisma-compatible `_prisma_migrations` rows.
-- Databases are not dropped between runs: the Supabase connection pooler keeps server sessions open, so `DROP DATABASE` fails with "being accessed by other users". Resetting `public` in a fresh connection gives the same clean slate.
+- Tests run against a real local Postgres database from `TEST_DATABASE_URL` (no Docker in this repo). `npm run db:local:init` creates the cluster, the `seven` role and the `seven_dev`/`seven_test` databases.
+- `globalSetup` resets `seven_test`'s `public` schema and applies every migration with `src/database/migrate.ts` (the same runner `npm run db:deploy` uses, so the raw SQL migrations — checks, RLS, tsvector — run too). The runner writes Prisma-compatible `_prisma_migrations` rows.
+- The database is not dropped between runs: resetting `public` in a fresh connection is faster and gives the same clean slate.
 - `beforeEach` truncates all tables with `TRUNCATE ... RESTART IDENTITY CASCADE` (helper in `test/helpers/db.ts`, tables read from `pg_tables`, `_prisma_migrations` excluded).
 - Do not wrap tests in a rolled-back transaction, because concurrency tests need real commits.
+- The integration project runs one worker against the single `seven_test` database, with at most 10 Prisma connections (`src/lib/prisma.ts`). One worker keeps concurrent test files from truncating each other's rows.
 - `auth.users` does not exist in plain Postgres. Nothing in the schema has an FK to it, so tests do not need it.
-- pg-boss is not started in most tests. Call job handler functions directly. One dedicated test starts pg-boss to check scheduling and retry wiring.
+- pg-boss is not started in tests. Call job handler functions directly; a unit test stubs `boss.work` to prove the registration wiring.
 
 ## 4. Fakes and seams
 
 Every external service is an interface in `src/providers/*`. The container picks the real or fake implementation by env (`NODE_ENV=test` always gets fakes).
 
 - `FakePaystack`: records `initialize` calls (assert `subaccount`, `transaction_charge`, `amount`, `bearer`), generates references, supports `simulateChargeSuccess(reference, { feeKobo })`, `simulateChargeFailed`, `simulateRefundProcessed`. It also records `subaccountsCreated` and `subaccountUpdates` for partner onboarding, and `setResolvedAccountName` / `setResolveFailure` / `setBanks` script the resolve and bank-list outcomes. Call `reset()` in `beforeEach` when a test asserts on recorded calls, because one fake instance is shared by every test in a file while the database is truncated between tests. Helper `signedWebhook(payload)` signs with the test secret so the real signature check runs.
-- `FakeOpenAI`: returns scripted JSON for search parsing and Pidgin drafts. Test the invalid-output path too (garbage JSON, unknown city, negative price).
+- `FakeOpenAI`: returns scripted JSON for search parsing and Pidgin drafts. Test the invalid-output path too (garbage JSON, unknown city, negative price). Call `reset()` in `beforeEach` when a test asserts on recorded inputs or queues results, because the fake is shared by every test in a file while the database is truncated between tests.
 - `FakeEmail`, `FakePush`: collect sent messages in memory.
-- `FakeSupabaseAdmin`: in-memory users, `email_confirmed_at`, app_metadata updates, and `createUser` for the admin script.
+- `FakeSupabaseAdmin`: in-memory users, `email_confirmed_at`, app_metadata updates, `createUser` for the admin script, and `createSignedUploadUrl` / `publicUrl` for listing images.
+- `RecordingJobQueue` (`test/helpers/job-queue.ts`): records `enqueue` calls so a route test can assert the job payload and then run the handler directly. `createTestContext()` returns it as `ctx.jobs`.
 - `clock`: services read time from `clock.now()`. Tests set it directly. Use it for hold expiry, deadlines, cancellation tiers, and job windows. Avoid sleeping in tests.
 - Auth: tests pass `tokenVerifier` to `createApp` and use `createTestVerifier()`, which decodes a plain JSON token built by `issueTestToken({ sub, email, role, userMetadataRole })`. Factories return an `actor` with a ready `header`. `createTestContext()` (in `test/helpers/app.ts`) wires the app, the real service graph and a `FakeSupabaseAdmin` the test can control, with the rate limiter raised so matrix suites cannot throttle themselves.
 
 ## 5. Factories (`test/factories`)
 
-`guest({ verified, points })`, `partner({ status, bankCode, paystackSubaccountCode, … })`, `partnerStaff({ staffRole, partnerStatus, isActive, partnerId })`, `addPartnerStaff(partner, { staffRole })`, `admin({ role, isActive })`, `setSettings(partial)` exist. Later phases add the listing factories, `inventoryRange(...)` and `booking(...)`.
+`guest({ verified, points })`, `partner({ status, bankCode, paystackSubaccountCode, … })`, `partnerStaff({ staffRole, partnerStatus, isActive, partnerId })`, `addPartnerStaff(partner, { staffRole })`, `admin({ role, isActive })`, `setSettings(partial)`, `location({ state, city })`, `stayListing(options)`, `diningListing(options)` and `experienceListing(options)` exist. Later phases add `inventoryRange(...)` and `booking(...)`.
+
+The listing factories write the listing, English translation, vertical details and optional translations/images directly, bypassing the service so a test can seed any status (including `APPROVED`, `SUSPENDED` or soft-deleted). Pass `translations: []` to create a listing without English for approval tests, and `isMachineTranslated` / `reviewedAt` on a `pcm` translation to set up the translation job cases.
 
 `partnerStaff` creates a business plus one login; pass `partnerId` (or use `addPartnerStaff`) for a second owner or a manager on the same business. `partner` creates a business with no login, which is what the admin review tests need.
 
@@ -112,8 +116,12 @@ Each row must exist before the module is considered done.
 - AI search: valid parse returns results; invalid or hostile model output is rejected with a safe error; unknown city is dropped, not passed to SQL.
 
 ### Listings and admin
-- Only APPROVED listings from VERIFIED partners are public.
-- Approval requires English text; paid listing requires partner subaccount.
+- Only APPROVED listings from VERIFIED, non-suspended partners are public; draft, pending, rejected, suspended, archived and soft-deleted rows are 404.
+- Language fallback returns English with `isFallback = true` when the Pidgin row is missing; `?lang=` wins over `Accept-Language`.
+- Partner ownership: another business's listing id is 404, and FRONT_DESK cannot write.
+- Lifecycle: submit, reject, resubmit, approve and suspend guard the starting status; an English edit on an APPROVED listing resubmits it, while Pidgin, core, image and points edits do not.
+- Approval requires English text; a STAY or EXPERIENCE listing requires the partner's Paystack subaccount, while DINING does not. Partner-not-verified and missing-subaccount errors use the documented codes.
+- Image paths must stay under `listings/{listingId}/`; the cover is the lowest `(sortOrder, id)` and is recomputed on add, reorder and delete.
 - Every admin mutation writes an AuditLog row.
 
 ### Partners and locations
@@ -127,6 +135,7 @@ Each row must exist before the module is considered done.
 
 ### Jobs
 - Each job is idempotent (run twice, same result) and safe in parallel (two workers, no double processing).
+- `translate-listing` writes one `pcm` row, validates the model output, skips a deleted listing or one without English, and never overwrites human-written or admin-reviewed Pidgin text.
 - `extend-inventory` creates missing days only and never overwrites partner edits.
 
 ### Contract
@@ -206,7 +215,7 @@ export default defineConfig({
 
 ## 9. CI (GitHub Actions)
 
-CI uses the Supabase database in the `TEST_DATABASE_URL` secret instead of a Postgres service container (this repo runs no Docker). The role in that URL needs `CREATE DATABASE`.
+CI uses the Postgres database in the `TEST_DATABASE_URL` secret. Locally that is `seven_test` on the cluster from `npm run db:local:init`; CI can point the secret at any Postgres. The suite resets the database's `public` schema, so the role does not need `CREATE DATABASE`.
 
 ```yaml
 name: ci

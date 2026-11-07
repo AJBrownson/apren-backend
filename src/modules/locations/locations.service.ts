@@ -62,6 +62,18 @@ export class LocationsService {
     return rows.map(toDto);
   }
 
+  /**
+   * Listings may only use a state/city pair from the maintained list (PRD LS-5).
+   * The listings module owns its rows, so it asks this service instead of reading
+   * Location directly (AGENTS.md rule 3).
+   */
+  async assertKnownPair(state: string, city: string): Promise<void> {
+    const count = await this.prisma.location.count({ where: { state, city } });
+    if (count === 0) {
+      throw new AppError('VALIDATION_ERROR', 400, { reason: 'unknown_location' });
+    }
+  }
+
   async create(
     actor: AdminActor,
     input: CreateLocationInput,

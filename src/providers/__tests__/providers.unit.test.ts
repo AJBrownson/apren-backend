@@ -10,7 +10,7 @@ import { FakeSupabaseAdmin } from '../supabase/supabase-admin.fake.js';
 
 const testConfig = parseEnv({
   NODE_ENV: 'test',
-  DATABASE_URL: 'postgresql://user:pass@localhost:5432/seven_test_1',
+  DATABASE_URL: 'postgresql://user:pass@localhost:5432/seven_test',
 });
 
 const productionConfig = parseEnv({

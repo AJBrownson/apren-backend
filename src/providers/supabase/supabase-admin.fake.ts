@@ -70,6 +70,10 @@ export class FakeSupabaseAdmin implements SupabaseAdminProvider {
     });
   }
 
+  publicUrl(bucket: string, path: string): string {
+    return `https://supabase.test/storage/v1/object/public/${bucket}/${path}`;
+  }
+
   /** Test helper: marks (or unmarks) the email as verified. */
   setEmailVerified(authUserId: string, verified: boolean): void {
     const user = this.users.get(authUserId);

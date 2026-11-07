@@ -1,7 +1,11 @@
 import { PgBoss } from 'pg-boss';
 import { config } from './config/env.js';
+import { createJobDefinitions } from './jobs/definitions.js';
 import { registerJobs } from './jobs/registry.js';
 import { createLogger } from './lib/logger.js';
+import { prisma } from './lib/prisma.js';
+import { AuditService } from './modules/admin/audit.service.js';
+import { createProviders } from './providers/index.js';
 
 const logger = createLogger({ service: 'seven-worker' });
 
@@ -21,7 +25,14 @@ boss.on('error', (error: Error) => {
 
 async function main(): Promise<void> {
   await boss.start();
-  const jobs = await registerJobs(boss);
+  const providers = createProviders(config);
+  const definitions = createJobDefinitions({
+    prisma,
+    providers,
+    audit: new AuditService(prisma),
+    model: config.openai.model,
+  });
+  const jobs = await registerJobs(boss, definitions);
   logger.info({ jobCount: jobs.length, jobs }, '7even worker listening');
 }
 
@@ -34,6 +45,7 @@ async function shutdown(signal: NodeJS.Signals): Promise<void> {
   shuttingDown = true;
   logger.info({ signal }, 'worker shutting down');
   await boss.stop();
+  await prisma.$disconnect();
   logger.info('worker stopped');
 }
 

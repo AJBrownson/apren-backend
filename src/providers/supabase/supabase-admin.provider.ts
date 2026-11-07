@@ -39,4 +39,6 @@ export interface SupabaseAdminProvider {
   /** Creates an email-confirmed user without a password (they sign in by magic link). */
   createUser(input: CreateSupabaseUserInput): Promise<SupabaseUser>;
   createSignedUploadUrl(bucket: string, path: string): Promise<SignedUpload>;
+  /** Public read URL for an object in a public bucket (no network call). */
+  publicUrl(bucket: string, path: string): string;
 }

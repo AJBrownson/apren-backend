@@ -4,7 +4,7 @@ You are building the backend for 7even, a Nigeria-first platform for booking sta
 
 ## Stack
 
-TypeScript (strict), Node 24, Express, Prisma, Supabase Postgres and Auth, pg-boss, Paystack, OpenAI, Resend, web-push, zod, pino, Vitest, Supertest. Hosted on Render (API service and worker service).
+TypeScript (strict), Node 24, Express, Prisma, Postgres (local in development/tests, Supabase in production) and Supabase Auth, pg-boss, Paystack, OpenAI, Resend, web-push, zod, pino, Vitest, Supertest. Hosted on Render (API service and worker service).
 
 If the installed Prisma version is 7 or newer, datasource URLs live in `prisma.config.ts` instead of the schema. Adapt without changing the data model.
 

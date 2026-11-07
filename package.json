@@ -22,6 +22,10 @@
     "db:deploy": "npm run build && node dist/database/migrate.js",
     "db:deploy:prisma": "prisma migrate deploy",
     "db:generate": "prisma generate",
+    "db:local:init": "tsx scripts/local-db.ts init",
+    "db:local:start": "tsx scripts/local-db.ts start",
+    "db:local:stop": "tsx scripts/local-db.ts stop",
+    "db:local:status": "tsx scripts/local-db.ts status",
     "admin:create": "tsx scripts/create-admin.ts",
     "db:seed:locations": "tsx scripts/seed-locations.ts"
   },

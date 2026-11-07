@@ -164,3 +164,85 @@ describe('SupabaseAdminClient.createUser', () => {
     );
   });
 });
+
+describe('SupabaseAdminClient.createSignedUploadUrl', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('requests a signed upload and returns an absolute URL', async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
+      jsonResponse({
+        url: '/object/upload/sign/listing-images/listings/u1/pool.jpg?token=signed',
+        token: 'signed',
+      }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const upload = await client().createSignedUploadUrl(
+      'listing-images',
+      'listings/u1/pool.jpg',
+    );
+
+    expect(upload).toEqual({
+      path: 'listings/u1/pool.jpg',
+      signedUrl:
+        'https://project.test/storage/v1/object/upload/sign/listing-images/listings/u1/pool.jpg?token=signed',
+      token: 'signed',
+    });
+
+    const [url, init] = fetchMock.mock.calls[0] ?? [];
+    expect(url).toBe(
+      'https://project.test/storage/v1/object/upload/sign/listing-images/listings/u1/pool.jpg',
+    );
+    expect((init as RequestInit | undefined)?.method).toBe('POST');
+    expect((init as RequestInit | undefined)?.headers).toMatchObject({
+      apikey: SERVICE_KEY,
+      authorization: `Bearer ${SERVICE_KEY}`,
+    });
+  });
+
+  it('accepts an absolute URL from storage and rejects a malformed payload', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn<typeof fetch>().mockResolvedValueOnce(
+        jsonResponse({ url: 'https://storage.test/signed?token=x', token: 'x' }),
+      ),
+    );
+    await expect(
+      client().createSignedUploadUrl('listing-images', 'listings/u1/pool.jpg'),
+    ).resolves.toMatchObject({ signedUrl: 'https://storage.test/signed?token=x' });
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn<typeof fetch>().mockResolvedValueOnce(jsonResponse({ url: '/signed' })),
+    );
+    await expect(
+      client().createSignedUploadUrl('listing-images', 'listings/u1/pool.jpg'),
+    ).rejects.toThrow(/invalid payload/);
+  });
+
+  it('fails without exposing the service role key', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn<typeof fetch>().mockResolvedValue(jsonResponse({ message: 'boom' }, 500)),
+    );
+
+    const error: unknown = await client()
+      .createSignedUploadUrl('listing-images', 'listings/u1/pool.jpg')
+      .catch((thrown: unknown) => thrown);
+
+    expect((error as Error).message).toBe('Supabase signed upload failed with status 500');
+    expect((error as Error).message).not.toContain(SERVICE_KEY);
+  });
+});
+
+describe('SupabaseAdminClient.publicUrl', () => {
+  it('builds an encoded public URL without a network call', () => {
+    const url = client().publicUrl('listing-images', 'listings/u1/my photo.jpg');
+
+    expect(url).toBe(
+      'https://project.test/storage/v1/object/public/listing-images/listings/u1/my%20photo.jpg',
+    );
+  });
+});

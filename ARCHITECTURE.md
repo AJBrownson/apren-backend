@@ -4,7 +4,7 @@ Status: v1 (MVP, built to scale). Read together with PRD.md, schema.prisma, API.
 
 ## 1. Summary
 
-One TypeScript Express app (modular monolith) on Render, backed by Supabase Postgres. Supabase Auth issues identities and Express verifies the JWTs. A second Render service runs the same codebase as a background worker using pg-boss on the same Postgres. Paystack takes guest payments and splits the money to hotel subaccounts. A points ledger powers the loyalty system. All guest-facing content exists in English (`en`) and Naija Pidgin (`pcm`).
+One TypeScript Express app (modular monolith) on Render, backed by Postgres (the local cluster in development and tests, Supabase Postgres in production). Supabase Auth issues identities and Express verifies the JWTs. A second Render service runs the same codebase as a background worker using pg-boss on the same Postgres. Paystack takes guest payments and splits the money to hotel subaccounts. A points ledger powers the loyalty system. All guest-facing content exists in English (`en`) and Naija Pidgin (`pcm`).
 
 Three verticals share one booking core:
 
@@ -21,7 +21,7 @@ Three verticals share one booking core:
 | Language | TypeScript (strict), Node 24 |
 | HTTP | Express 4/5, zod for validation |
 | ORM | Prisma (raw SQL via `$queryRaw` for atomic inventory updates and search) |
-| Database | Supabase Postgres |
+| Database | Postgres (local cluster in development/tests, Supabase in production) |
 | Auth | Supabase Auth (email login), JWT verified in Express with `jose` |
 | Storage | Supabase Storage (listing images), backend issues signed upload URLs |
 | Jobs | pg-boss (Postgres-backed, no Redis) |
@@ -35,7 +35,9 @@ Three verticals share one booking core:
 
 Render notes: do not use a free instance for the API (Paystack webhooks need a service that is awake). Both services deploy from the same repo and image, with different start commands (`npm run start` and `npm run start:worker`).
 
-Database connections (check exact strings in the Supabase dashboard):
+Database connections:
+- Local development and tests use an isolated PostgreSQL cluster created by `scripts/local-db.mjs` (`npm run db:local:init|start|stop|status`). Data lives in `.pgdata` (gitignored) and the server listens on `127.0.0.1:55432`. `DATABASE_URL`/`DIRECT_URL` point at `seven_dev`; `TEST_DATABASE_URL` points at `seven_test`.
+- Production can point the same variables at Supabase or any managed Postgres. Check the exact pooler strings in the provider dashboard.
 - `DATABASE_URL`: pooled (transaction mode, `pgbouncer=true`) for the API runtime.
 - `DIRECT_URL`: session pooler or direct, for `prisma migrate` and for pg-boss (pg-boss needs session-level features).
 
@@ -238,7 +240,7 @@ Refund math: `refundCash = floor(cashAmountKobo * pct)`, `commissionReversed = r
 - Locale enum: `en`, `pcm` (Naija Pidgin).
 - Translatable content lives in translation tables (`ListingTranslation`, `RoomTypeTranslation`), not columns on the base row.
 - The API reads `Accept-Language` or `?lang=`; unknown values fall back to `en`. If a `pcm` row is missing, return the `en` text.
-- On listing submission, a job drafts the `pcm` text with OpenAI and marks it `isMachineTranslated = true`. Admin reviews both versions in the review screen. `en` is required for approval, `pcm` is optional.
+- On listing submission, a job drafts the `pcm` text with OpenAI and marks it `isMachineTranslated = true`. The job skips a listing with no English text, a soft-deleted listing, a human-written Pidgin row (`isMachineTranslated = false`), and a machine row an admin already reviewed (`reviewedAt` set). A later English edit lets a new draft replace an unreviewed machine row; the partner-written Pidgin text is never overwritten. The job validates the model output with zod before writing. Admin reviews both versions in the review screen. `en` is required for approval, `pcm` is optional.
 - The API returns error codes, never display messages, so the frontend maps codes to either language.
 - Search indexes both languages. The AI search prompt states that input may be in Pidgin.
 
@@ -276,6 +278,10 @@ AI search (`POST /v1/search/ai`):
 
 All jobs are idempotent and safe to run twice. Failures retry with backoff, then go to the dead-letter queue and log at error level.
 
+The API and worker use the same code but different entry points: `server.ts` starts pg-boss only to send jobs (`PgBossJobQueue`), while `worker.ts` builds the handler list with `createJobDefinitions` and registers it. `createApp` accepts a `JobQueue`; tests pass a recording queue and call the handler directly, so most tests never start pg-boss.
+
+`translate-listing` takes `{ listingId }`, reads the English row and the current Pidgin row, then upserts `(listingId, locale = pcm)` with `isMachineTranslated = true` and `reviewedAt = null`. It re-checks the Pidgin row inside the write transaction so a human or reviewed row written meanwhile always wins. The audit row is `listing.translation_drafted` with `actorType = SYSTEM` and the model name in `diff`.
+
 ## 12. Notifications
 
 Chosen for cost: no SMS or WhatsApp in v1.
@@ -303,15 +309,19 @@ Partners with a PMS login see requests in the app first, with push and email as 
 - `/health` (liveness) and `/ready` (database reachable; reports whether the pg-boss schema exists yet but does not fail on it, because jobs run in the worker service).
 - JSON logs with `requestId`, `actorId`, `bookingId` where relevant. Send errors to Sentry.
 - Alerts: webhook signature failures, amount mismatches, ledger imbalance, points drift, dead-letter jobs, refund failures.
-- CI (GitHub Actions): install, `prisma generate`, typecheck, lint, test against a Supabase Postgres database in the `TEST_DATABASE_URL` secret. Render deploys `main` after CI passes.
+- CI (GitHub Actions): install, `prisma generate`, typecheck, lint, test against the Postgres in the `TEST_DATABASE_URL` secret. Locally that is `seven_test` on the cluster from `npm run db:local:init`; CI can point the secret at any Postgres. Render deploys `main` after CI passes.
 - Migrations are forward-only and applied in the Render pre-deploy command with `npm run db:deploy`.
-- `npm run db:deploy` runs `src/database/migrate.ts` rather than `prisma migrate deploy`. Prisma Migrate takes a Postgres advisory lock that the Supabase connection pooler cannot hold across its server sessions, so it fails with P1002 after applying the DDL. The runner applies one migration per transaction and records the same `_prisma_migrations` rows (same sha256 checksums), so `prisma migrate deploy` and the runner can follow each other. `npm run db:deploy:prisma` still runs the Prisma command for a direct (non-pooled) connection. `npm run db:migrate` (`prisma migrate dev`) needs a direct connection too; on this project, generate migration SQL with `prisma migrate diff --from-empty --to-schema prisma/schema.prisma --script` (or an equivalent diff) and add it as a new folder.
+- `npm run db:deploy` runs `src/database/migrate.ts` rather than `prisma migrate deploy`. The runner also exists for the production Supabase pooler, where Prisma Migrate cannot hold its advisory lock across server sessions and fails with P1002 after applying the DDL. The runner applies one migration per transaction and records the same `_prisma_migrations` rows (same sha256 checksums), so `prisma migrate deploy` and the runner can follow each other. On the local cluster either command works. `npm run db:deploy:prisma` still runs the Prisma command for a direct (non-pooled) connection. `npm run db:migrate` (`prisma migrate dev`) needs a direct connection too; on the hosted project, generate migration SQL with `prisma migrate diff --from-empty --to-schema prisma/schema.prisma --script` (or an equivalent diff) and add it as a new folder.
 - `npm run db:seed:locations` seeds the 36 states plus the Federal Capital Territory and their major cities. It is idempotent (`createMany` with `skipDuplicates`), so it is safe to run on every deploy and after adding a city to `src/modules/locations/locations.data.ts`.
 - Prisma 7 keeps the datasource URL out of `schema.prisma`: `prisma.config.ts` reads `DIRECT_URL ?? DATABASE_URL` for the CLI, and `src/lib/prisma.ts` passes `DATABASE_URL` to the `pg` driver adapter at runtime.
 
-Environment variables: `NODE_ENV`, `PORT`, `DATABASE_URL`, `DIRECT_URL`, `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `SUPABASE_JWT_SECRET` (if HS256), `PAYSTACK_SECRET_KEY`, `PAYSTACK_CALLBACK_URL`, `OPENAI_API_KEY`, `OPENAI_MODEL`, `RESEND_API_KEY`, `EMAIL_FROM`, `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT`, `CORS_ORIGINS`, `SENTRY_DSN`, `LOG_LEVEL`, `TEST_DATABASE_URL` (tests only: the suite creates `seven_test_1..n` from it, so the role needs `CREATE DATABASE`).
+Environment variables: `NODE_ENV`, `PORT`, `DATABASE_URL`, `DIRECT_URL`, `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `SUPABASE_STORAGE_BUCKET` (default `listing-images`), `SUPABASE_JWT_SECRET` (if HS256), `PAYSTACK_SECRET_KEY`, `PAYSTACK_CALLBACK_URL`, `OPENAI_API_KEY`, `OPENAI_MODEL`, `RESEND_API_KEY`, `EMAIL_FROM`, `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT`, `CORS_ORIGINS`, `SENTRY_DSN`, `LOG_LEVEL`, `TEST_DATABASE_URL` (tests only: the dedicated test database; the suite resets its `public` schema, so no `CREATE DATABASE` privilege is needed).
 
 `OPENAI_API_KEY`, the `RESEND_*`, `VAPID_*` and `SENTRY_DSN` values are optional until their phase lands. `DATABASE_URL`, `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `PAYSTACK_SECRET_KEY`, `PAYSTACK_CALLBACK_URL` and `CORS_ORIGINS` are required outside tests, and the process refuses to start if one is missing.
+
+Listing images use a public Supabase Storage bucket named by `SUPABASE_STORAGE_BUCKET`. The API calls the Storage REST API with the service role key to create a short-lived signed upload URL, the client uploads the binary directly, then the API registers the path and computes the public read URL. The bucket must exist and allow public reads; a private bucket would need signed read URLs, which are not implemented. The service role key stays on the server and is never sent to the browser.
+
+pg-boss connects with `DIRECT_URL` because it holds a session-level connection: the local cluster in development, the Supabase session pooler or a direct connection in production. The API's ordinary Prisma traffic can use `DATABASE_URL` (the local cluster in development, the transaction pooler in production).
 
 ## 15. Runtime settings (AppSetting, editable by admin)
 
@@ -363,6 +373,11 @@ Tiers must be strictly descending by `hoursBeforeStart`; percentages are integer
 | Materialized per-date inventory | Simple atomic reservation and simple search SQL |
 | Append-only points and money ledgers | Auditable, easy to reconcile, safe to change rates |
 | Partner app is a client of the same API | One backend, no duplicate logic |
+| One detail table per listing vertical | Keeps stay, dining and experience fields typed and avoids a sparse wide table |
+| Machine Pidgin never overwrites human or reviewed text | The partner and admin remain the source of truth; the job only fills an absent or stale unreviewed draft |
+| Public bucket plus signed upload URLs | The browser uploads directly; the service role key never leaves the server and no image proxy is needed |
+| English edits on a live listing resubmit; core, image and points edits stay live | Reviewers must see changed public-facing text, but fixing a photo order should not take a listing offline |
+| Dining approves without a Paystack subaccount | Reservations take points or no cash, so there is no split payment to settle |
 
 ## 17. Known risks
 

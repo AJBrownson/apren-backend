@@ -3,14 +3,17 @@ import type {
   Admin,
   AdminRole,
   Guest,
+  ListingStatus,
   Partner,
   PartnerStaff,
   PartnerStatus,
   Prisma,
   StaffRole,
+  Vertical,
 } from '../../src/generated/prisma/client.js';
 import { prisma } from '../../src/lib/prisma.js';
 import type { SettingKey } from '../../src/modules/settings/settings.registry.js';
+import { generateListingSlug } from '../../src/modules/listings/listing-slug.js';
 import { testActor, type TestActor } from '../helpers/auth.js';
 
 function uniqueEmail(prefix: string): string {
@@ -202,4 +205,211 @@ export async function setSettings(values: Partial<Record<SettingKey, unknown>>):
       update: { value: json },
     });
   }
+}
+
+export interface LocationFactoryOptions {
+  readonly state?: string;
+  readonly city?: string;
+}
+
+/** Creates one maintained state/city pair. The city is unique by default. */
+export async function location(options: LocationFactoryOptions = {}) {
+  return prisma.location.create({
+    data: {
+      state: options.state ?? 'Lagos',
+      city: options.city ?? `Ikeja-${randomUUID().slice(0, 8)}`,
+    },
+  });
+}
+
+export interface ListingTranslationFixture {
+  readonly locale: 'en' | 'pcm';
+  readonly name: string;
+  readonly description: string;
+  readonly isMachineTranslated?: boolean;
+  readonly reviewedAt?: Date | null;
+}
+
+export interface ListingImageFixture {
+  readonly url: string;
+  readonly altText?: string | null;
+  readonly sortOrder?: number;
+}
+
+export interface ListingFactoryOptions {
+  readonly partner?: Partner;
+  readonly partnerId?: string;
+  readonly status?: ListingStatus;
+  readonly name?: string;
+  readonly description?: string;
+  readonly state?: string;
+  readonly city?: string;
+  readonly area?: string | null;
+  readonly addressLine?: string;
+  readonly latitude?: number | null;
+  readonly longitude?: number | null;
+  readonly amenities?: string[];
+  readonly acceptsPoints?: boolean;
+  readonly maxPointsPercent?: number;
+  readonly bookingMode?: 'INSTANT' | 'REQUEST';
+  readonly translations?: readonly ListingTranslationFixture[];
+  readonly images?: readonly ListingImageFixture[];
+  readonly coverImageUrl?: string | null;
+  readonly slug?: string;
+  readonly deletedAt?: Date | null;
+  readonly createdAt?: Date;
+}
+
+const listingFixtureInclude = {
+  translations: true,
+  images: { orderBy: [{ sortOrder: 'asc' as const }, { id: 'asc' as const }] },
+  stayDetails: true,
+  diningDetails: true,
+  experienceDetails: true,
+} satisfies Prisma.ListingInclude;
+
+export type ListingFixture = Prisma.ListingGetPayload<{
+  include: typeof listingFixtureInclude;
+}>;
+
+async function resolveListingPartner(options: ListingFactoryOptions): Promise<Partner> {
+  if (options.partner !== undefined) {
+    return options.partner;
+  }
+  if (options.partnerId !== undefined) {
+    return prisma.partner.findUniqueOrThrow({ where: { id: options.partnerId } });
+  }
+  return partner();
+}
+
+async function createListingFixture(
+  vertical: Vertical,
+  options: ListingFactoryOptions,
+  details: Pick<
+    Prisma.ListingCreateInput,
+    'stayDetails' | 'diningDetails' | 'experienceDetails'
+  >,
+): Promise<ListingFixture> {
+  const business = await resolveListingPartner(options);
+  const name = options.name ?? 'Test Listing';
+  const translations =
+    options.translations ?? [
+      {
+        locale: 'en' as const,
+        name,
+        description: options.description ?? 'A comfortable place to stay in the city.',
+      },
+    ];
+  const images = options.images ?? [];
+  const firstImage = images[0]?.url ?? null;
+
+  return prisma.listing.create({
+    data: {
+      partnerId: business.id,
+      vertical,
+      slug: options.slug ?? generateListingSlug(name),
+      status: options.status ?? 'DRAFT',
+      bookingMode: options.bookingMode ?? 'REQUEST',
+      state: options.state ?? 'Lagos',
+      city: options.city ?? 'Ikeja',
+      area: options.area ?? null,
+      addressLine: options.addressLine ?? '12 Test Street',
+      latitude: options.latitude ?? null,
+      longitude: options.longitude ?? null,
+      amenities: options.amenities ?? [],
+      acceptsPoints: options.acceptsPoints ?? false,
+      maxPointsPercent: options.maxPointsPercent ?? 20,
+      coverImageUrl: options.coverImageUrl === undefined ? firstImage : options.coverImageUrl,
+      ratingAvg: 0,
+      ratingCount: 0,
+      deletedAt: options.deletedAt ?? null,
+      ...(options.createdAt === undefined ? {} : { createdAt: options.createdAt }),
+      translations: {
+        create: translations.map((translation) => ({
+          locale: translation.locale,
+          name: translation.name,
+          description: translation.description,
+          isMachineTranslated: translation.isMachineTranslated ?? false,
+          reviewedAt: translation.reviewedAt ?? null,
+        })),
+      },
+      ...(images.length === 0
+        ? {}
+        : {
+            images: {
+              create: images.map((image, index) => ({
+                url: image.url,
+                altText: image.altText ?? null,
+                sortOrder: image.sortOrder ?? index,
+              })),
+            },
+          }),
+      ...details,
+    },
+    include: listingFixtureInclude,
+  });
+}
+
+export interface StayListingOptions extends ListingFactoryOptions {
+  readonly propertyType?: string;
+  readonly checkInTime?: string;
+  readonly checkOutTime?: string;
+  readonly starRating?: number | null;
+}
+
+export async function stayListing(options: StayListingOptions = {}): Promise<ListingFixture> {
+  return createListingFixture('STAY', options, {
+    stayDetails: {
+      create: {
+        propertyType: options.propertyType ?? 'Hotel',
+        checkInTime: options.checkInTime ?? '14:00',
+        checkOutTime: options.checkOutTime ?? '11:00',
+        starRating: options.starRating ?? null,
+      },
+    },
+  });
+}
+
+export interface DiningListingOptions extends ListingFactoryOptions {
+  readonly cuisine?: string[];
+  readonly priceRange?: number | null;
+  readonly maxPartySize?: number;
+  readonly reservationPointsCost?: number;
+}
+
+export async function diningListing(
+  options: DiningListingOptions = {},
+): Promise<ListingFixture> {
+  return createListingFixture('DINING', options, {
+    diningDetails: {
+      create: {
+        cuisine: options.cuisine ?? ['Nigerian'],
+        priceRange: options.priceRange ?? null,
+        maxPartySize: options.maxPartySize ?? 8,
+        reservationPointsCost: options.reservationPointsCost ?? 0,
+      },
+    },
+  });
+}
+
+export interface ExperienceListingOptions extends ListingFactoryOptions {
+  readonly category?: string;
+  readonly durationMins?: number;
+  readonly meetingPoint?: string | null;
+  readonly minAge?: number | null;
+}
+
+export async function experienceListing(
+  options: ExperienceListingOptions = {},
+): Promise<ListingFixture> {
+  return createListingFixture('EXPERIENCE', options, {
+    experienceDetails: {
+      create: {
+        category: options.category ?? 'Culture',
+        durationMins: options.durationMins ?? 120,
+        meetingPoint: options.meetingPoint ?? null,
+        minAge: options.minAge ?? null,
+      },
+    },
+  });
 }

@@ -7,8 +7,9 @@ jobs:
     runs-on: ubuntu-latest
     env:
       NODE_ENV: test
-      # Supabase Postgres. The suite creates and migrates per-worker databases, so
-      # this role needs CREATE DATABASE. Add it as a repository secret.
+      # The integration suite resets this database's public schema and migrates
+      # it. Any Postgres works; locally it is the cluster from `npm run db:local:init`.
+      # No CREATE DATABASE privilege is needed. Add it as a repository secret.
       TEST_DATABASE_URL: ${{ secrets.TEST_DATABASE_URL }}
     steps:
       - uses: actions/checkout@v4

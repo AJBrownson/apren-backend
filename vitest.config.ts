@@ -29,7 +29,9 @@ export default defineConfig({
           globalSetup: ['./test/setup/global.ts'],
           setupFiles: ['./test/setup/each.ts'],
           pool: 'forks',
-          maxWorkers: 2,
+          // One worker keeps the single local test database from being truncated
+          // by concurrent test files (TESTING.md 3).
+          maxWorkers: 1,
           sequence: { groupOrder: 2 },
           testTimeout: 30_000,
           hookTimeout: 180_000,

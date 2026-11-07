@@ -34,6 +34,8 @@ const envSchema = z.object({
   SUPABASE_URL: z.url(),
   SUPABASE_SERVICE_ROLE_KEY: z.string().min(1),
   SUPABASE_JWT_SECRET: optionalString,
+  /** Public bucket used for listing images (ARCHITECTURE.md 2). */
+  SUPABASE_STORAGE_BUCKET: z.string().trim().min(1).default('listing-images'),
 
   PAYSTACK_SECRET_KEY: z.string().min(1),
   PAYSTACK_CALLBACK_URL: z.url(),
@@ -66,6 +68,9 @@ export interface AppConfig {
   readonly supabaseJwksUrl: string;
   readonly supabaseServiceRoleKey: string;
   readonly supabaseJwtSecret: string | null;
+  readonly storage: {
+    readonly bucket: string;
+  };
   readonly paystack: {
     readonly secretKey: string;
     readonly callbackUrl: string;
@@ -146,6 +151,9 @@ export function parseEnv(source: NodeJS.ProcessEnv = process.env): AppConfig {
     supabaseJwksUrl: `${supabaseUrl}/auth/v1/.well-known/jwks.json`,
     supabaseServiceRoleKey: env.SUPABASE_SERVICE_ROLE_KEY,
     supabaseJwtSecret: env.SUPABASE_JWT_SECRET ?? null,
+    storage: {
+      bucket: env.SUPABASE_STORAGE_BUCKET,
+    },
     paystack: {
       secretKey: env.PAYSTACK_SECRET_KEY,
       callbackUrl: env.PAYSTACK_CALLBACK_URL,

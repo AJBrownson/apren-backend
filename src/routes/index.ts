@@ -1,9 +1,12 @@
 import { Router } from 'express';
 import type { Services } from '../services.js';
+import { createAdminListingsRouter } from '../modules/admin/listings.admin.routes.js';
 import { createAdminPartnersRouter } from '../modules/admin/partners.admin.routes.js';
 import { createAuthRouter } from '../modules/auth/auth.routes.js';
 import type { TokenVerifier } from '../modules/auth/auth.types.js';
 import { createMeRouter } from '../modules/guests/guest.routes.js';
+import { createPartnerListingsRouter } from '../modules/listings/listings.partner.routes.js';
+import { createPublicListingsRouter } from '../modules/listings/listings.public.routes.js';
 import {
   createAdminLocationsRouter,
   createLocationsRouter,
@@ -16,6 +19,7 @@ import { createSettingsRouter } from '../modules/settings/settings.routes.js';
 import type { ActorService } from '../modules/auth/actor.service.js';
 import type { PartnersService } from '../modules/partners/partners.service.js';
 import type { LocationsService } from '../modules/locations/locations.service.js';
+import type { ListingsService } from '../modules/listings/listings.service.js';
 
 export interface ApiRouterDeps {
   readonly verifier: TokenVerifier;
@@ -26,6 +30,7 @@ interface PhaseTwoDeps {
   readonly actors: ActorService;
   readonly partners: PartnersService;
   readonly locations: LocationsService;
+  readonly listings: ListingsService;
   readonly verifier: TokenVerifier;
 }
 
@@ -34,6 +39,7 @@ function phaseTwoDeps(deps: ApiRouterDeps): PhaseTwoDeps {
     actors: deps.services.actors,
     partners: deps.services.partners,
     locations: deps.services.locations,
+    listings: deps.services.listings,
     verifier: deps.verifier,
   };
 }
@@ -61,9 +67,12 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
     }),
   );
   router.use('/partners', createPartnerRegistrationRouter(phaseTwo));
+  router.use('/partner/listings', createPartnerListingsRouter(phaseTwo));
   router.use('/partner', createPartnerRouter(phaseTwo));
+  router.use('/listings', createPublicListingsRouter({ listings: services.listings }));
   router.use('/locations', createLocationsRouter(phaseTwo));
   router.use('/admin/partners', createAdminPartnersRouter(phaseTwo));
+  router.use('/admin/listings', createAdminListingsRouter(phaseTwo));
   router.use('/admin/locations', createAdminLocationsRouter(phaseTwo));
 
   return router;

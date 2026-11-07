@@ -25,6 +25,13 @@ export class FakeOpenAI implements OpenAiProvider {
     this.translationResults.push(result);
   }
 
+  reset(): void {
+    this.searchInputs.length = 0;
+    this.translationInputs.length = 0;
+    this.searchResults.length = 0;
+    this.translationResults.length = 0;
+  }
+
   parseSearchQuery(input: AiSearchParseInput): Promise<unknown> {
     this.searchInputs.push(input);
     if (this.searchResults.length === 0) {

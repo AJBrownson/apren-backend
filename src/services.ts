@@ -1,9 +1,11 @@
 import type { PrismaClient } from './lib/prisma.js';
 import type { Providers } from './providers/index.js';
+import type { JobQueue } from './jobs/queue.js';
 import { AdminService } from './modules/admin/admin.service.js';
 import { AuditService } from './modules/admin/audit.service.js';
 import { ActorService } from './modules/auth/actor.service.js';
 import { GuestService } from './modules/guests/guest.service.js';
+import { ListingsService } from './modules/listings/listings.service.js';
 import { LocationsService } from './modules/locations/locations.service.js';
 import { PartnersService } from './modules/partners/partners.service.js';
 import { PointsService } from './modules/points/points.service.js';
@@ -23,11 +25,14 @@ export interface Services {
   readonly admins: AdminService;
   readonly partners: PartnersService;
   readonly locations: LocationsService;
+  readonly listings: ListingsService;
 }
 
 export interface CreateServicesDeps {
   readonly prisma: PrismaClient;
   readonly providers: Providers;
+  readonly jobs: JobQueue;
+  readonly storageBucket: string;
 }
 
 export function createServices(deps: CreateServicesDeps): Services {
@@ -39,6 +44,15 @@ export function createServices(deps: CreateServicesDeps): Services {
   const admins = new AdminService(deps.prisma, deps.providers, audit);
   const partners = new PartnersService(deps.prisma, deps.providers, audit);
   const locations = new LocationsService(deps.prisma, audit);
+  const listings = new ListingsService(
+    deps.prisma,
+    deps.providers,
+    audit,
+    locations,
+    settings,
+    deps.jobs,
+    deps.storageBucket,
+  );
 
-  return { audit, settings, points, guests, actors, admins, partners, locations };
+  return { audit, settings, points, guests, actors, admins, partners, locations, listings };
 }

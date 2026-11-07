@@ -20,6 +20,15 @@ function asRecord(value: unknown): Record<string, unknown> {
     : {};
 }
 
+/** Encodes each segment but keeps the `/` separators the Storage API expects. */
+function encodeObjectPath(path: string): string {
+  return path
+    .split('/')
+    .filter((segment) => segment.length > 0)
+    .map((segment) => encodeURIComponent(segment))
+    .join('/');
+}
+
 /**
  * Supabase admin client (service role), over the GoTrue REST API. The service role
  * key never leaves this module and is never logged.
@@ -30,8 +39,12 @@ export class SupabaseAdminClient implements SupabaseAdminProvider {
     private readonly serviceRoleKey: string,
   ) {}
 
+  private get baseUrl(): string {
+    return this.projectUrl.replace(/\/+$/, '');
+  }
+
   private get authBaseUrl(): string {
-    return `${this.projectUrl.replace(/\/+$/, '')}/auth/v1/admin`;
+    return `${this.baseUrl}/auth/v1/admin`;
   }
 
   private headers(): Record<string, string> {
@@ -107,7 +120,51 @@ export class SupabaseAdminClient implements SupabaseAdminProvider {
     return this.toUser(await response.json());
   }
 
-  createSignedUploadUrl(_bucket: string, _path: string): Promise<SignedUpload> {
-    return Promise.reject(new Error('Supabase signed uploads are implemented in Phase 3'));
+  createSignedUploadUrl(bucket: string, path: string): Promise<SignedUpload> {
+    return this.requestSignedUpload(bucket, path);
+  }
+
+  publicUrl(bucket: string, path: string): string {
+    return `${this.baseUrl}/storage/v1/object/public/${encodeURIComponent(bucket)}/${encodeObjectPath(path)}`;
+  }
+
+  private async requestSignedUpload(bucket: string, path: string): Promise<SignedUpload> {
+    const objectPath = encodeObjectPath(path);
+    const response = await fetch(
+      `${this.baseUrl}/storage/v1/object/upload/sign/${encodeURIComponent(bucket)}/${objectPath}`,
+      {
+        method: 'POST',
+        headers: this.headers(),
+        body: '{}',
+        signal: AbortSignal.timeout(10_000),
+      },
+    );
+
+    if (!response.ok) {
+      throw new Error(`Supabase signed upload failed with status ${response.status}`);
+    }
+
+    const body = asRecord(await response.json());
+    const rawUrl = typeof body.url === 'string' ? body.url : '';
+    const token = typeof body.token === 'string' ? body.token : '';
+    if (rawUrl === '' || token === '') {
+      throw new Error('Supabase signed upload returned an invalid payload');
+    }
+
+    return {
+      path,
+      signedUrl: this.absoluteStorageUrl(rawUrl),
+      token,
+    };
+  }
+
+  private absoluteStorageUrl(raw: string): string {
+    if (/^https?:\/\//i.test(raw)) {
+      return raw;
+    }
+    if (raw.startsWith('/storage/v1')) {
+      return `${this.baseUrl}${raw}`;
+    }
+    return `${this.baseUrl}/storage/v1${raw.startsWith('/') ? '' : '/'}${raw}`;
   }
 }

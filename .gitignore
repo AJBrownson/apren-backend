@@ -13,6 +13,9 @@ src/generated/
 .env.local
 .env.*.local
 
+# Local Postgres cluster (scripts/local-db.mjs)
+.pgdata/
+
 # Logs and OS noise
 *.log
 .DS_Store

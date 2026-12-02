@@ -120,6 +120,31 @@ Role and status rules:
 | POST `/v1/notifications/:id/read`, POST `/v1/notifications/read-all` | Mark read |
 | POST `/v1/push/subscribe`, DELETE `/v1/push/subscribe` | Register or remove a push subscription (any signed-in role) |
 
+### Points details
+
+`GET /v1/points` requires role `guest` and returns the caller's cached balance, its NGN value at the current `pointValueKobo` rate, and the active points rules from `AppSetting`:
+
+```json
+{
+  "data": {
+    "guestId": "…",
+    "pointsBalance": 500,
+    "balanceValueKobo": 50000,
+    "pointValueKobo": 100,
+    "rules": {
+      "pointValueKobo": 100,
+      "earnRateBps": 200,
+      "signupBonusPoints": 500,
+      "defaultMaxPointsPercent": 20,
+      "minCashKobo": 10000,
+      "diningPointsRefundOnAttend": true
+    }
+  }
+}
+```
+
+`GET /v1/points/ledger?reason=&limit=20&cursor=` requires role `guest` and returns `{ "data": [...], "nextCursor": string | null }`, newest first (`createdAt DESC, id DESC`). Optional `reason` filters by `SIGNUP_BONUS`, `POINTS_APPLIED`, `POINTS_RELEASED`, `EARN_COMPLETED`, `DEPOSIT_HELD`, `DEPOSIT_RETURNED` or `ADMIN_ADJUSTMENT`. Each entry includes `{ id, guestId, delta, reason, bookingId, pointValueKobo, note, createdAt }`, where `pointValueKobo` is the value snapshotted on that ledger row.
+
 ## Webhooks
 
 | Method and path | Purpose |
@@ -332,7 +357,8 @@ Room-type, bulk-inventory, dining-slot and experience-session endpoints require 
 - `POST /v1/admin/listings/:id/approve` accepts `PENDING_REVIEW` or `SUSPENDED` (reinstatement) and returns the updated detail. It checks, in order: English name and description present (`409 CONFLICT`, `english_required`), partner `VERIFIED` (`409 PARTNER_NOT_VERIFIED`), and for `STAY`/`EXPERIENCE` a saved Paystack subaccount (`409 SUBACCOUNT_MISSING`); `DINING` does not need one. Approval sets the listing and its English translation `reviewedAt` and clears `rejectionReason`. Action: `listing.approved`.
 - `POST /v1/admin/listings/:id/reject` takes `{ reason }` and only moves `PENDING_REVIEW` to `REJECTED`; `POST /v1/admin/listings/:id/suspend` takes `{ reason }` and only moves `APPROVED` to `SUSPENDED`. Both store the reason in `rejectionReason`, stamp `reviewedAt` and record `listing.rejected` / `listing.suspended`. Any other starting status is `409 CONFLICT` (`invalid_status`).
 - Locations: `GET /v1/admin/locations?state=` returns `{ "data": [{ "id": "…", "state": "Lagos", "city": "Ikeja" }] }`. `POST` takes `{ state, city }` and returns `201`; `PATCH /:id` takes `state?`, `city?`; `DELETE /:id` returns `204`. A duplicate pair is `409 CONFLICT` (`duplicate_location`), an unknown id is `404 NOT_FOUND` (`location_not_found`). Writes record `location.created`, `location.updated` and `location.deleted`.
-- Every admin mutation writes an `AuditLog` row (`actorType`, `actorId`, `action`, `entityType`, `entityId`, `diff`, `requestId`, `ip`). Action names follow `entity.verb`, for example `settings.updated`, `admin.created`, `partner.approved`, `listing.approved`.
+- Points adjustments: `POST /v1/admin/guests/:id/points-adjustment` requires admin role `SUPER`, `FINANCE` or `SUPPORT` (`REVIEWER` gets `403 FORBIDDEN`, `wrong_admin_role`). Body: `{ "delta": -100, "note": "Goodwill adjustment", "idempotencyKey"?: "..." }` (`delta` non-zero integer, `note` 3–500 chars; optional `Idempotency-Key` header or `idempotencyKey` body field). Rejects unknown guests (`404 NOT_FOUND`, `guest_not_found`), soft-deleted guests (`409 CONFLICT`, `guest_deleted`), and negative adjustments that would take `pointsBalance` below zero (`409 INSUFFICIENT_POINTS`). Appends an `ADMIN_ADJUSTMENT` row to `PointsLedger`, updates `Guest.pointsBalance` and records `points.adjusted` in the same transaction. Returns `{ "data": { "guestId", "pointsBalance", "ledgerEntry" } }`.
+- Every admin mutation writes an `AuditLog` row (`actorType`, `actorId`, `action`, `entityType`, `entityId`, `diff`, `requestId`, `ip`). Action names follow `entity.verb`, for example `settings.updated`, `admin.created`, `partner.approved`, `listing.approved`, `points.adjusted`.
 
 ## Booking response shape (guest view)
 

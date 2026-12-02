@@ -101,6 +101,8 @@ Each row must exist before the module is considered done.
 - Balance never negative under parallel redemptions (one wins, others fail with `INSUFFICIENT_POINTS`).
 - Applied points are returned on expiry, decline and cancel per tier. Earned points arrive only on completion. Deposit return and forfeit for dining.
 - Cached balance equals ledger sum after every scenario (shared assertion helper `expectBalanceConsistent(guestId)`).
+- `GET /v1/points` returns the cached balance, its NGN value and the active rules; `GET /v1/points/ledger` is cursor-paginated and filters by reason.
+- Admin adjustments allow `SUPER`, `FINANCE` and `SUPPORT`, reject `REVIEWER`, refuse negative balances, are idempotent and write an audit row.
 
 ### Auth and security
 - Every route has a role test: no token (401), wrong role (403), right role (2xx).
@@ -137,6 +139,7 @@ Each row must exist before the module is considered done.
 - Each job is idempotent (run twice, same result) and safe in parallel (two workers, no double processing).
 - `translate-listing` writes one `pcm` row, validates the model output, skips a deleted listing or one without English, and never overwrites human-written or admin-reviewed Pidgin text.
 - `extend-inventory` creates missing days only and never overwrites partner edits.
+- `points-balance-check` detects cached/ledger drift and writes a `SYSTEM` audit row for each guest whose balance is wrong.
 
 ### Contract
 - Responses for bookings, listings, points and errors validate against the shared zod schemas that mirror API.md.

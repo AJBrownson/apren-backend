@@ -17,6 +17,7 @@ import type {
 import { prisma } from '../../src/lib/prisma.js';
 import { stayDatesInclusive } from '../../src/lib/time.js';
 import type { SettingKey } from '../../src/modules/settings/settings.registry.js';
+import { resetSettingsCaches } from '../../src/modules/settings/settings.service.js';
 import { generateListingSlug } from '../../src/modules/listings/listing-slug.js';
 import { testActor, type TestActor } from '../helpers/auth.js';
 
@@ -200,7 +201,15 @@ export async function admin(options: AdminFactoryOptions = {}): Promise<AdminFix
 }
 
 /** Writes settings rows directly, bypassing the service so tests can seed any value. */
-export async function setSettings(values: Partial<Record<SettingKey, unknown>>): Promise<void> {
+export interface SetSettingsOptions {
+  /** Set false to leave the settings cache untouched (cache-behavior tests). */
+  readonly resetCache?: boolean;
+}
+
+export async function setSettings(
+  values: Partial<Record<SettingKey, unknown>>,
+  options: SetSettingsOptions = {},
+): Promise<void> {
   for (const [key, value] of Object.entries(values)) {
     const json = value as Prisma.InputJsonValue;
     await prisma.appSetting.upsert({
@@ -208,6 +217,9 @@ export async function setSettings(values: Partial<Record<SettingKey, unknown>>):
       create: { key, value: json },
       update: { value: json },
     });
+  }
+  if (options.resetCache !== false) {
+    resetSettingsCaches();
   }
 }
 

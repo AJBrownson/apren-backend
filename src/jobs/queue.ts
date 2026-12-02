@@ -5,6 +5,7 @@ import { logger } from '../lib/logger.js';
 export interface JobPayloads {
   'translate-listing': { readonly listingId: string };
   'extend-inventory': { readonly roomTypeId?: string };
+  'points-balance-check': Record<string, never>;
 }
 
 export type JobName = keyof JobPayloads;

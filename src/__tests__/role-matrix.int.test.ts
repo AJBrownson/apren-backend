@@ -26,7 +26,7 @@ const ctx = createTestContext();
  */
 describe('role matrix', () => {
   it('guards every route for every role', async () => {
-    const { actor: guestActor } = await guest({ verified: true });
+    const { guest: guestRow, actor: guestActor } = await guest({ verified: true });
     ctx.supabaseAdmin.addUser({ id: guestActor.authUserId, email: guestActor.email });
     const sharedPartner = await partnerStaff();
     const { actor: adminActor } = await admin();
@@ -183,6 +183,25 @@ describe('role matrix', () => {
         path: '/v1/me',
         body: { fullName: 'Role Matrix Guest' },
         expected: { none: 401, guest: 200, partner: 403, admin: 403 },
+      },
+      {
+        name: 'GET /v1/points',
+        method: 'get',
+        path: '/v1/points',
+        expected: { none: 401, guest: 200, partner: 403, admin: 403 },
+      },
+      {
+        name: 'GET /v1/points/ledger',
+        method: 'get',
+        path: '/v1/points/ledger',
+        expected: { none: 401, guest: 200, partner: 403, admin: 403 },
+      },
+      {
+        name: 'POST /v1/admin/guests/:id/points-adjustment',
+        method: 'post',
+        path: `/v1/admin/guests/${guestRow.id}/points-adjustment`,
+        body: { delta: 100, note: 'Role matrix points adjustment' },
+        expected: { none: 401, guest: 403, partner: 403, admin: 200 },
       },
       {
         name: 'GET /v1/admin/settings/:key',

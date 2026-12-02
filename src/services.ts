@@ -42,7 +42,7 @@ export interface CreateServicesDeps {
 export function createServices(deps: CreateServicesDeps): Services {
   const audit = new AuditService(deps.prisma);
   const settings = new SettingsService(deps.prisma, audit);
-  const points = new PointsService(deps.prisma, settings);
+  const points = new PointsService(deps.prisma, settings, audit);
   const guests = new GuestService(deps.prisma, deps.providers, points);
   const actors = new ActorService(deps.prisma);
   const admins = new AdminService(deps.prisma, deps.providers, audit);

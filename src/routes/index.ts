@@ -19,6 +19,10 @@ import {
   createPartnerRouter,
 } from '../modules/partners/partners.routes.js';
 import {
+  createAdminPointsRouter,
+  createGuestPointsRouter,
+} from '../modules/points/points.routes.js';
+import {
   createAiSearchRouter,
   createListingsSearchRouter,
 } from '../modules/search/search.routes.js';
@@ -87,6 +91,22 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
   router.use('/admin/partners', createAdminPartnersRouter(phaseTwo));
   router.use('/admin/listings', createAdminListingsRouter(phaseTwo));
   router.use('/admin/locations', createAdminLocationsRouter(phaseTwo));
+  router.use(
+    '/points',
+    createGuestPointsRouter({
+      points: services.points,
+      actors: services.actors,
+      verifier,
+    }),
+  );
+  router.use(
+    '/admin/guests',
+    createAdminPointsRouter({
+      points: services.points,
+      actors: services.actors,
+      verifier,
+    }),
+  );
 
   return router;
 }

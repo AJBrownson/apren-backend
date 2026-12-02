@@ -24,8 +24,27 @@ describe('signup bonus', () => {
     expect(ledger).toMatchObject({
       reason: 'SIGNUP_BONUS',
       delta: 500,
+      pointValueKobo: 100n,
       idempotencyKey: `signup:${row.id}`,
     });
+  });
+
+  it('refuses to grant the signup bonus before email verification', async () => {
+    const { guest: unverifiedGuest } = await guest({ verified: false, points: 0 });
+
+    const beforeVerify = await ctx.services.points.grantSignupBonus(unverifiedGuest.id);
+    expect(beforeVerify).toEqual({ granted: false, points: 0 });
+    expect(await ctx.prisma.pointsLedger.count()).toBe(0);
+    await expectBalanceConsistent(unverifiedGuest.id);
+
+    await ctx.prisma.guest.update({
+      where: { id: unverifiedGuest.id },
+      data: { emailVerifiedAt: new Date() },
+    });
+
+    const afterVerify = await ctx.services.points.grantSignupBonus(unverifiedGuest.id);
+    expect(afterVerify).toEqual({ granted: true, points: 500 });
+    await expectBalanceConsistent(unverifiedGuest.id);
   });
 
   it('uses the configured amount', async () => {

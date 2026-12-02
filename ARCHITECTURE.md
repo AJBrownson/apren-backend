@@ -284,6 +284,8 @@ The API and worker use the same code but different entry points: `server.ts` sta
 
 `extend-inventory` runs on cron `0 2 * * *` (`Africa/Lagos`) and is also enqueued with `{ roomTypeId }` when a partner creates a room type. It materializes 365 calendar days starting from `todayInLagos(clock.now())` for active room types on non-deleted `STAY` listings using `createMany({ skipDuplicates: true })`, so existing partner overrides (`totalUnits`, `priceKobo`, `closed`) and `bookedUnits` are never overwritten.
 
+`points-balance-check` runs on cron `30 2 * * *` (`Africa/Lagos`) and compares every `Guest.pointsBalance` with `COALESCE(SUM(PointsLedger.delta), 0)`. Any mismatch logs at error level (`alert: "points_balance_drift"`) and records a `SYSTEM` `AuditLog` row (`points.drift_detected`) with `{ cachedBalance, ledgerSum, delta }`.
+
 ## 12. Notifications
 
 Chosen for cost: no SMS or WhatsApp in v1.

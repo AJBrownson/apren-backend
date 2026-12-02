@@ -168,7 +168,7 @@ describe('settings cache', () => {
     clock.setTime('2026-11-04T09:00:00.000Z');
 
     await getSetting(actor, 'commissionBps');
-    await setSettings({ commissionBps: 2500 });
+    await setSettings({ commissionBps: 2500 }, { resetCache: false });
 
     const cached = await getSetting(actor, 'commissionBps');
     expect(settingResponseSchema.parse(cached.body).data.value).toBe(1500);

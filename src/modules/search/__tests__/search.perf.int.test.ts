@@ -21,8 +21,11 @@ describe('Search performance on 500 seeded listings (PHASES.md Phase 5)', () => 
     });
     expect(seeded.listingsCreated).toBe(500);
 
-    // Warm up connection pool and query planner
-    await request(ctx.app).get('/v1/listings?state=Lagos&limit=20');
+    // Fresh statistics after the bulk seed, so the planner does not reuse a plan
+    // from an earlier test's much smaller or differently shaped data.
+    await ctx.prisma.$executeRawUnsafe(
+      'ANALYZE "Listing", "ListingTranslation", "Partner", "RoomType", "RoomInventory", "DiningSlot", "ExperienceSession", "DiningDetails", "ExperienceDetails"',
+    );
 
     const queries: Record<string, string | number>[] = [
       { state: 'Lagos', city: 'Lekki', vertical: 'STAY', limit: 20 },
@@ -59,8 +62,14 @@ describe('Search performance on 500 seeded listings (PHASES.md Phase 5)', () => 
       { vertical: 'STAY', minPriceKobo: 3_000_000, maxPriceKobo: 12_000_000, sort: 'price_asc' },
     ];
 
+    // Warm up every query shape: connection pool, plan cache and buffer cache.
+    for (const query of queries) {
+      const response = await request(ctx.app).get('/v1/listings').query(query);
+      expect(response.status).toBe(200);
+    }
+
     const durationsMs: number[] = [];
-    for (let round = 0; round < 2; round += 1) {
+    for (let round = 0; round < 3; round += 1) {
       for (const query of queries) {
         const start = performance.now();
         const response = await request(ctx.app).get('/v1/listings').query(query);
